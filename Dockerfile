@@ -1,0 +1,42 @@
+FROM python:3.13-slim-bookworm AS python-base
+
+COPY --from=ghcr.io/astral-sh/uv:0.12.23 /uv /uvx /bin/
+
+WORKDIR /app
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=0 \
+    PATH="/opt/venv/bin:$PATH"
+
+COPY pyproject.toml uv.lock ./
+
+FROM python-base AS producer
+
+RUN uv sync --frozen --no-install-project --no-default-groups --group producer
+
+COPY config.py producer.py seed.py ./
+
+CMD ["python", "producer.py"]
+
+FROM python-base AS spark
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openjdk-17-jre-headless \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN uv sync --frozen --no-install-project --no-default-groups --group spark
+
+COPY config.py process.py ./
+
+CMD ["python", "process.py"]
+
+FROM python-base AS dashboard
+
+RUN uv sync --frozen --no-install-project --no-default-groups --group dashboard
+
+COPY config.py dashboard.py ./
+
+CMD ["streamlit", "run", "dashboard.py", "--server.address=0.0.0.0", "--server.headless=true"]
