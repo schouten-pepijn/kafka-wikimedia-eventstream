@@ -1,11 +1,31 @@
 import json
 import logging
+import os
+import time
 from datetime import UTC, datetime
 
+import httpx
 from confluent_kafka import KafkaError, Message, Producer
-from httpx_sse import ServerSentEvent, SSEError
+from httpx_sse import ServerSentEvent, SSEError, connect_sse
+from tenacity import (
+    Retrying,
+    RetryCallState,
+    before_sleep_log,
+    retry_if_exception,
+    stop_never,
+    wait_exponential_jitter,
+)
 
-from config import BOOTSTRAP, EDIT_TYPES, TOPIC, WIKIS
+from config import (
+    BOOTSTRAP,
+    EDIT_TYPES,
+    MODE,
+    ROOT,
+    TOPIC,
+    WIKIS,
+    atomic_json,
+    read_json,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -70,11 +90,11 @@ def handle_sse(event: ServerSentEvent, producer: Producer) -> bool:
         payload = json.loads(event.data)
     except json.JSONDecodeError:
         LOGGER.warning("Skipping malformed JSON from Wikimedia")
-        return False
+        return True
 
     if not isinstance(payload, dict):
         LOGGER.warning("Skipping a Wikimedia payload that is not a JSON object")
-        return False
+        return True
 
     # Wikimedia sends canary events as connection checks, not real edits.
     meta = payload.get("meta")
@@ -92,10 +112,100 @@ def handle_sse(event: ServerSentEvent, producer: Producer) -> bool:
         or not isinstance(title, str)
     ):
         LOGGER.warning("Skipping a Wikimedia payload with invalid change fields")
-        return False
+        return True
 
     # Valid events outside our filters are still handled, so the cursor can advance.
     if wiki in WIKIS and change_type in EDIT_TYPES and title.strip():
         publish(producer, f"{wiki}:{title}", event.data)
 
     return True
+
+
+URL = "https://stream.wikimedia.org/v2/stream/recentchange"
+BACKOFF = wait_exponential_jitter(initial=1, max=60, jitter=0.5)
+
+
+def is_retryable(exc: BaseException) -> bool:
+    """Return whether a Wikimedia stream error can recover by retrying."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        return status >= 500 or status in {408, 429}
+
+    return isinstance(exc, (httpx.RequestError, SSEError))
+
+
+def wait_before_retry(retry_state: RetryCallState) -> float:
+    """Use exponential jitter, but honor a numeric HTTP Retry-After value."""
+    delay = BACKOFF(retry_state)
+    outcome = retry_state.outcome
+    exc = outcome.exception() if outcome is not None else None
+
+    if isinstance(exc, httpx.HTTPStatusError):
+        retry_after = exc.response.headers.get("Retry-After", "")
+        if retry_after.isdigit():
+            delay = max(delay, float(retry_after))
+
+    return delay
+
+
+def main() -> None:
+    """Read Wikimedia events, publish selected changes, and resume after reconnects."""
+    if MODE != "live":
+        raise SystemExit("Use seed.py to publish fixtures in demo mode.")
+
+    # Wikimedia asks clients to identify themselves with a name and contact.
+    user_agent = os.environ.get("WIKI_USER_AGENT", "").strip()
+    if not user_agent:
+        raise SystemExit(
+            "Set WIKI_USER_AGENT to a lab name and your contact information."
+        )
+
+    cursor_path = ROOT / "source_cursor.json"
+    saved_cursor = read_json(cursor_path, {}).get("last_event_id")
+    if saved_cursor is not None and not isinstance(saved_cursor, str):
+        raise TypeError(f"{cursor_path} field 'last_event_id' must be a string")
+
+    cursor: str | None = saved_cursor
+    producer = kafka_producer()
+    last_saved_at = 0.0
+
+    # Reuse one HTTP client while the producer reconnects to the stream.
+    with httpx.Client(timeout=httpx.Timeout(45.0, connect=10.0)) as client:
+        retryer = Retrying(
+            retry=retry_if_exception(is_retryable),
+            wait=wait_before_retry,
+            stop=stop_never,
+            before_sleep=before_sleep_log(LOGGER, logging.WARNING),
+            reraise=True,
+        )
+
+        for attempt in retryer:
+            with attempt:
+                headers = {"User-Agent": user_agent}
+                if cursor:
+                    # Ask Wikimedia to resume after the last saved event.
+                    headers["Last-Event-ID"] = cursor
+
+                with connect_sse(client, "GET", URL, headers=headers) as source:
+                    source.response.raise_for_status()
+                    LOGGER.info("Connected to Wikimedia, resuming=%s", bool(cursor))
+
+                    for event in source.iter_sse():
+                        handled = handle_sse(event, producer)
+
+                        # handle_sse returns after Kafka confirms any selected record.
+                        if handled and event.id:
+                            cursor = event.id
+                            now = time.monotonic()
+
+                            # Periodic saves limit how many recent events may replay after a crash.
+                            if now - last_saved_at >= 2.0:
+                                atomic_json(cursor_path, {"last_event_id": cursor})
+                                last_saved_at = now
+
+                # A normally closed stream must reconnect, so treat EOF as retryable.
+                raise SSEError("Wikimedia event stream ended")
+
+
+if __name__ == "__main__":
+    main()
