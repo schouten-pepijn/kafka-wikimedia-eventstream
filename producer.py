@@ -160,6 +160,11 @@ def main() -> None:
             "Set WIKI_USER_AGENT to a lab name and your contact information."
         )
 
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+
     cursor_path = ROOT / "source_cursor.json"
     saved_cursor = read_json(cursor_path, {}).get("last_event_id")
     if saved_cursor is not None and not isinstance(saved_cursor, str):
