@@ -84,7 +84,9 @@ def handle_sse(event: ServerSentEvent, producer: Producer) -> bool:
     if event.event != "message":
         if event.event == "error":
             raise SSEError("Wikimedia returned an SSE error event")
-        return False
+        # Ignore other event types, but allow their source cursor to advance.
+        LOGGER.debug("Ignoring unsupported SSE event type %r", event.event)
+        return True
 
     try:
         payload = json.loads(event.data)
