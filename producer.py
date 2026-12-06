@@ -1,8 +1,13 @@
+import json
+import logging
 from datetime import UTC, datetime
 
 from confluent_kafka import KafkaError, Message, Producer
+from httpx_sse import ServerSentEvent, SSEError
 
-from config import BOOTSTRAP, TOPIC
+from config import BOOTSTRAP, EDIT_TYPES, TOPIC, WIKIS
+
+LOGGER = logging.getLogger(__name__)
 
 
 def kafka_producer() -> Producer:
@@ -45,3 +50,42 @@ def publish(producer: Producer, key: str, payload: str) -> tuple[int, int]:
         raise RuntimeError(f"Kafka delivery failed: {error!r}")
 
     return message.partition(), message.offset()
+
+
+def handle_sse(event: ServerSentEvent, producer: Producer) -> bool:
+    """Filter one SSE event and publish it when it is a selected Wikipedia change."""
+    if event.event != "message":
+        if event.event == "error":
+            raise SSEError("Wikimedia returned an SSE error event")
+        return False
+
+    try:
+        payload = json.loads(event.data)
+    except json.JSONDecodeError:
+        LOGGER.warning("Skipping malformed JSON from Wikimedia")
+        return False
+
+    if not isinstance(payload, dict):
+        LOGGER.warning("Skipping a Wikimedia payload that is not a JSON object")
+        return False
+
+    meta = payload.get("meta")
+    if isinstance(meta, dict) and meta.get("domain") == "canary":
+        return True
+
+    wiki = payload.get("wiki")
+    change_type = payload.get("type")
+    title = payload.get("title")
+
+    if (
+        not isinstance(wiki, str)
+        or not isinstance(change_type, str)
+        or not isinstance(title, str)
+    ):
+        LOGGER.warning("Skipping a Wikimedia payload with invalid change fields")
+        return False
+
+    if wiki in WIKIS and change_type in EDIT_TYPES and title.strip():
+        publish(producer, f"{wiki}:{title}", event.data)
+
+    return True
