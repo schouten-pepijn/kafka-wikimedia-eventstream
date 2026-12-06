@@ -1,0 +1,9 @@
+[project]
+name = "wikipedia-kafka-streaming-lab"
+version = "0.1.0"
+requires-python = ">=3.13,<3.14"
+dependencies = []
+
+
+[dependency-groups]
+producer = ["httpx==0.28.1", "httpx-sse==0.4.3", "confluent-kafka==2.12.2"]
