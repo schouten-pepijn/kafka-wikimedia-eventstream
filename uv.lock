@@ -745,7 +745,7 @@ spark = [
 dashboard = [
     { name = "confluent-kafka", specifier = "==2.12.2" },
     { name = "deltalake", specifier = "==1.2.1" },
-    { name = "pandas" },
+    { name = "pandas", specifier = "==2.3.3" },
     { name = "streamlit", specifier = "==1.51.0" },
 ]
 producer = [

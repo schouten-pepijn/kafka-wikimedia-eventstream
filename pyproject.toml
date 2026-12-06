@@ -17,6 +17,6 @@ spark = ["pyspark==4.0.1", "delta-spark==4.0.0"]
 dashboard = [
     "confluent-kafka==2.12.2",
     "deltalake==1.2.1",
-    "pandas",
+    "pandas==2.3.3",
     "streamlit==1.51.0",
 ]
