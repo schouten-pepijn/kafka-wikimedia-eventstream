@@ -1,3 +1,4 @@
+# Share the Python and uv setup across the three application images.
 FROM python:3.13-slim-bookworm AS python-base
 
 COPY --from=ghcr.io/astral-sh/uv:0.12.23 /uv /uvx /bin/
@@ -11,8 +12,10 @@ ENV PYTHONUNBUFFERED=1 \
     UV_PYTHON_DOWNLOADS=0 \
     PATH="/opt/venv/bin:$PATH"
 
+# Copy dependency metadata first so source edits do not invalidate this layer.
 COPY pyproject.toml uv.lock ./
 
+# Each image installs only the dependency group it needs.
 FROM python-base AS producer
 
 RUN uv sync --frozen --no-install-project --no-default-groups --group producer
@@ -23,6 +26,7 @@ CMD ["python", "producer.py"]
 
 FROM python-base AS spark
 
+# Spark runs on the Java Virtual Machine, so this image needs a Java runtime.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends openjdk-17-jre-headless \
     && rm -rf /var/lib/apt/lists/*

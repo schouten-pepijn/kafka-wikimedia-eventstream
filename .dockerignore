@@ -1,7 +1,10 @@
+# Local event data and notes are not needed to build the images.
 data/
 notes/
+# Keep local configuration and Python environments out of the build context.
 .env
 .venv/
+# Python bytecode and tool caches can be created again inside the environment.
 __pycache__/
 .pytest_cache/
 .ruff_cache/

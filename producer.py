@@ -15,8 +15,10 @@ def kafka_producer() -> Producer:
     return Producer(
         {
             "bootstrap.servers": BOOTSTRAP,
+            # Idempotence and full acknowledgements make broker retries safer.
             "enable.idempotence": True,
             "acks": "all",
+            # Compress the JSON records to reduce the amount sent to Kafka.
             "compression.type": "lz4",
             "message.timeout.ms": 10_000,
         }
@@ -28,9 +30,12 @@ def publish(producer: Producer, key: str, payload: str) -> tuple[int, int]:
     results: list[tuple[KafkaError | None, Message]] = []
 
     def on_delivery(error: KafkaError | None, message: Message) -> None:
+        # Kafka calls this after it knows whether the record was delivered.
         results.append((error, message))
 
+    # Spark uses this header to compare producer receipt time with event time.
     received_at = datetime.now(tz=UTC).isoformat()
+    # Records with the same wiki and title use the same Kafka key.
     producer.produce(
         TOPIC,
         key=key.encode("utf-8"),
@@ -39,6 +44,7 @@ def publish(producer: Producer, key: str, payload: str) -> tuple[int, int]:
         on_delivery=on_delivery,
     )
 
+    # Process the delivery callback and wait up to 12 seconds for Kafka.
     pending = producer.flush(12)
     if pending:
         raise RuntimeError("Kafka delivery did not finish before the timeout")
@@ -54,6 +60,7 @@ def publish(producer: Producer, key: str, payload: str) -> tuple[int, int]:
 
 def handle_sse(event: ServerSentEvent, producer: Producer) -> bool:
     """Filter one SSE event and publish it when it is a selected Wikipedia change."""
+    # Return True only when this event is safe for the caller to move past.
     if event.event != "message":
         if event.event == "error":
             raise SSEError("Wikimedia returned an SSE error event")
@@ -69,6 +76,7 @@ def handle_sse(event: ServerSentEvent, producer: Producer) -> bool:
         LOGGER.warning("Skipping a Wikimedia payload that is not a JSON object")
         return False
 
+    # Wikimedia sends canary events as connection checks, not real edits.
     meta = payload.get("meta")
     if isinstance(meta, dict) and meta.get("domain") == "canary":
         return True
@@ -77,6 +85,7 @@ def handle_sse(event: ServerSentEvent, producer: Producer) -> bool:
     change_type = payload.get("type")
     title = payload.get("title")
 
+    # Check types before comparing fields or building the Kafka key.
     if (
         not isinstance(wiki, str)
         or not isinstance(change_type, str)
@@ -85,6 +94,7 @@ def handle_sse(event: ServerSentEvent, producer: Producer) -> bool:
         LOGGER.warning("Skipping a Wikimedia payload with invalid change fields")
         return False
 
+    # Valid events outside our filters are still handled, so the cursor can advance.
     if wiki in WIKIS and change_type in EDIT_TYPES and title.strip():
         publish(producer, f"{wiki}:{title}", event.data)
 

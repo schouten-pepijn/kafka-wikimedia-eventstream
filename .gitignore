@@ -1,6 +1,8 @@
+# Local event data and private runtime settings stay on this computer.
 data/
 notes/
 .env
+# Python environments and generated cache files are recreated locally.
 .venv/
 __pycache__/
 .pytest_cache/
