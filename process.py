@@ -164,6 +164,31 @@ def normalize(bronze: DataFrame) -> DataFrame:
     )
 
 
+def write_silver(spark: SparkSession, events: DataFrame) -> None:
+    """Insert unique events into Silver without replacing existing event IDs."""
+    if events.isEmpty():
+        return
+
+    silver_path = str(ROOT / "silver")
+
+    # Create the Delta table on its first nonempty batch.
+    if not DeltaTable.isDeltaTable(spark, silver_path):
+        events.write.format("delta").mode("append").save(silver_path)
+        return
+
+    # Later batches insert only event IDs that Silver has not seen before.
+    (
+        DeltaTable.forPath(spark, silver_path)
+        .alias("target")
+        .merge(
+            events.alias("incoming"),
+            "target.event_id = incoming.event_id",
+        )
+        .whenNotMatchedInsertAll()
+        .execute()
+    )
+
+
 def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
     """Append one microbatch of raw Kafka records to Bronze."""
     bronze = batch.withColumn("bronze_at", F.current_timestamp()).persist()
