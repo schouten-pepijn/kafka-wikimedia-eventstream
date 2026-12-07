@@ -1,4 +1,4 @@
-"""Read Kafka records and save raw events to the Bronze Delta table."""
+"""Read Kafka records into Bronze and curate valid events into Silver."""
 
 import argparse
 import logging
@@ -190,7 +190,7 @@ def write_silver(spark: SparkSession, events: DataFrame) -> None:
 
 
 def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
-    """Append one microbatch of raw Kafka records to Bronze."""
+    """Write one Kafka microbatch to Bronze and upsert valid events to Silver."""
     bronze = batch.withColumn("bronze_at", F.current_timestamp()).persist()
 
     try:
@@ -211,7 +211,16 @@ def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
             .save(str(ROOT / "bronze"))
         )
 
-        LOGGER.info("Saved batch=%s records=%s to Bronze", batch_id, record_count)
+        # Normalize this batch and add any new event IDs to silver.
+        events = normalize(bronze)
+        write_silver(bronze.sparkSession, events)
+
+        LOGGER.info(
+            "Processed batch=%s raw_records=%s through Bronze and Silver",
+            batch_id,
+            record_count,
+        )
+
     finally:
         bronze.unpersist()
 
