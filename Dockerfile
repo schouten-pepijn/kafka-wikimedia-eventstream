@@ -37,6 +37,18 @@ COPY config.py process.py ./
 
 CMD ["python", "process.py"]
 
+# Add producer and test packages to the Spark environment for development.
+FROM spark AS dev
+
+RUN uv sync --frozen --no-install-project --no-default-groups \
+    --group producer \
+    --group spark \
+    --group test
+
+# Keep the development container running while VS Code is connected.
+CMD ["sleep", "infinity"]
+
+
 FROM python-base AS dashboard
 
 RUN uv sync --frozen --no-install-project --no-default-groups --group dashboard
