@@ -4,7 +4,7 @@ A local learning project for collecting Wikipedia Recent Changes with Python, pu
 
 ## Current state
 
-The repository includes Kafka, the Wikimedia producer, deterministic demo fixtures, and the first Spark step: checkpointed Kafka-to-Bronze ingestion. Producer and fixture publishing have been exercised with Kafka. `process.py` is implemented but has not yet been run end to end; Spark needs its dependency group, Java 17+, the Kafka connector, and Delta JVM artifacts. The dashboard and application services in Compose are not implemented yet.
+The repository includes Kafka, the Wikimedia producer, deterministic demo fixtures, and checkpointed Spark-to-Bronze ingestion. The Zed Dev Container has been exercised with Python 3.13, Spark 4.0.1, Java 17, and Kafka connectivity. Spark wrote and read six demo records from Bronze; a second run kept the count at six. Silver/Gold processing and the dashboard are the next implementation stages.
 
 The implementation plan is kept in the intentionally Git-ignored `notes/` folder for local development.
 
