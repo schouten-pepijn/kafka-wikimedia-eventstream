@@ -9,9 +9,16 @@ from delta import configure_spark_with_delta_pip
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
-from config import BOOTSTRAP, ROOT, TOPIC
+from config import BOOTSTRAP, EDIT_TYPES, ROOT, TOPIC, WIKIS
 
 LOGGER = logging.getLogger(__name__)
+
+# Describe the event fields that Spark should read from each JSON message.
+PAYLOAD_SCHEMA = (
+    "meta STRUCT<id:STRING,dt:STRING,domain:STRING>, "
+    "id LONG, timestamp LONG, wiki STRING, title STRING, type STRING, bot BOOLEAN"
+)
+
 
 # This connector version must match Spark 4.0.1 and Scala 2.13
 KAFKA_PACKAGE = "org.apache.spark:spark-sql-kafka-0-10_2.13:4.0.1"
@@ -21,9 +28,7 @@ def spark_session() -> SparkSession:
     """Start local Spark with Delta and the Kafka source connector."""
     # Keep downloaded Maven files in local project data by default. Containers
     # can set SPARK_IVY_DIR to a mounted cache directory such as /ivy.
-    ivy_dir = Path(
-        os.environ.get("SPARK_IVY_DIR", str(ROOT / "spark-ivy"))
-    ).resolve()
+    ivy_dir = Path(os.environ.get("SPARK_IVY_DIR", str(ROOT / "spark-ivy"))).resolve()
     ivy_dir.mkdir(parents=True, exist_ok=True)
 
     builder = (
@@ -84,6 +89,68 @@ def kafka_stream(spark: SparkSession) -> DataFrame:
             ),
             F.col("value").cast("string").alias("raw_json"),
         )
+    )
+
+
+def normalize(bronze: DataFrame) -> DataFrame:
+    """Parse valid Wikipedia edits from Bronze without writing another table."""
+    # Malformed JSON becomes a null event, so it can be filtered out below.
+    records = bronze.withColumn(
+        "event",
+        F.from_json("raw_json", PAYLOAD_SCHEMA),
+    )
+
+    # Prefer Wikimedia's event time; use the Unix timestamp as fallback.
+    event_time = F.coalesce(
+        F.try_to_timestamp(F.col("event.meta.dt")),
+        F.when(
+            F.col("event.timestamp").between(0, 4_102_444_800),
+            F.timestamp_seconds(F.col("event.timestamp")),
+        ),
+    )
+
+    # Prefer meta.id; build a stable fallback ID when that field is missing.
+    metadata_id = F.trim(F.col("event.meta.id"))
+    event_id = F.coalesce(
+        F.when(F.length(metadata_id) > 0, metadata_id),
+        F.when(
+            F.col("event.id").isNotNull() & F.col("event.wiki").isNotNull(),
+            F.concat(
+                F.lit("rc:"),
+                F.col("event.wiki"),
+                F.lit(":"),
+                F.col("event.id").cast("string"),
+            ),
+        ),
+    )
+
+    # Keep only the selected wikis and change types, excluding canary events.
+    selected = records.where(
+        (F.coalesce(F.col("event.meta.domain"), F.lit("")) != "canary")
+        & F.col("event.wiki").isin(*sorted(WIKIS))
+        & F.col("event.type").isin(*sorted(EDIT_TYPES))
+    )
+
+    # Give the parsed fields clear names and retain Kafka coordinates for tracing.
+    edits = selected.select(
+        event_id.alias("event_id"),
+        event_time.alias("event_time"),
+        F.col("event.wiki").alias("wiki"),
+        F.col("event.title").alias("title"),
+        F.col("event.type").alias("change_type"),
+        F.coalesce(F.col("event.bot"), F.lit(False)).alias("is_bot"),
+        "received_at",
+        "topic",
+        "partition",
+        "offset",
+    )
+
+    # Reject records that lack the identity, time, or title needed downstream.
+    return edits.where(
+        F.col("event_id").isNotNull()
+        & F.col("event_time").isNotNull()
+        & F.col("title").isNotNull()
+        & (F.length(F.trim(F.col("title"))) > 0)
     )
 
 
