@@ -8,8 +8,8 @@ import httpx
 from confluent_kafka import KafkaError, Message, Producer
 from httpx_sse import ServerSentEvent, SSEError, connect_sse
 from tenacity import (
-    Retrying,
     RetryCallState,
+    Retrying,
     before_sleep_log,
     retry_if_exception,
     stop_never,
