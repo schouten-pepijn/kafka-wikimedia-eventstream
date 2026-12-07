@@ -1,10 +1,11 @@
 """Check retry rules and handling of selected Wikimedia events."""
 
-from unittest.mock import Mock
+import json
+from unittest.mock import MagicMock, Mock
 
 import httpx
 import pytest
-from httpx_sse import SSEError, ServerSentEvent
+from httpx_sse import ServerSentEvent, SSEError
 from tenacity import RetryCallState, Retrying
 
 import producer
@@ -110,7 +111,9 @@ def test_retry_after_is_a_minimum_wait(
     assert actual == expected
 
 
-def test_selected_edit_is_published_and_handled(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_selected_edit_is_published_and_handled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     publish_mock = Mock()
     monkeypatch.setattr(producer, "publish", publish_mock)
     kafka_producer = Mock()
@@ -121,3 +124,74 @@ def test_selected_edit_is_published_and_handled(monkeypatch: pytest.MonkeyPatch)
 
     assert handled is True
     publish_mock.assert_called_once_with(kafka_producer, "enwiki:Kafka", payload)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        '{"wiki":"dewiki","type":"edit","title":"Other wiki"}',
+        "not-json",
+        '{"wiki":"enwiki","type":"edit","title":null}',
+    ],
+    ids=["excluded-wiki", "malformed-json", "invalid-title"],
+)
+def test_skipped_events_are_handled_without_publishing(
+    monkeypatch: pytest.MonkeyPatch,
+    payload: str,
+) -> None:
+    publish_mock = Mock()
+    monkeypatch.setattr(producer, "publish", publish_mock)
+    event = ServerSentEvent(event="message", data=payload, id="event-2")
+
+    handled = producer.handle_sse(event, Mock())
+
+    assert handled is True
+    publish_mock.assert_not_called()
+
+
+def test_closed_stream_reconnects_with_last_handled_cursor(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    event = ServerSentEvent(
+        event="message",
+        data='{"wiki":"dewiki","type":"edit","title":"Other wiki"}',
+        id="resume-123",
+    )
+    source = Mock()
+    source.iter_sse.return_value = [event]
+
+    stream_context = MagicMock()
+    stream_context.__enter__.return_value = source
+
+    http_client = Mock()
+    client_context = MagicMock()
+    client_context.__enter__.return_value = http_client
+
+    monkeypatch.setattr(producer, "MODE", "live")
+    monkeypatch.setattr(producer, "ROOT", tmp_path)
+    monkeypatch.setenv("WIKI_USER_AGENT", "WikipediaKafkaLab/test")
+    monkeypatch.setattr(producer.httpx, "Client", lambda **kwargs: client_context)
+    monkeypatch.setattr(producer, "kafka_producer", Mock(return_value=Mock()))
+    monkeypatch.setattr(producer, "BACKOFF", lambda retry_state: 0.0)
+
+    headers_seen: list[dict[str, str]] = []
+
+    def fake_connect_sse(client, method, url, *, headers):
+        headers_seen.append(dict(headers))
+        if len(headers_seen) == 1:
+            return stream_context
+
+        # Stop the otherwise endless retry loop after checking the resumed request.
+        raise ValueError("Test finished after the reconnect")
+
+    monkeypatch.setattr(producer, "connect_sse", fake_connect_sse)
+
+    with pytest.raises(ValueError, match="Test finished"):
+        producer.main()
+
+    assert headers_seen[1]["Last-Event-ID"] == "resume-123"
+    cursor_file = tmp_path / "source_cursor.json"
+    assert json.loads(cursor_file.read_text(encoding="utf-8")) == {
+        "last_event_id": "resume-123"
+    }
