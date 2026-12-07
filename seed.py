@@ -1,0 +1,132 @@
+"""Publish repeatable Wikipedia events to the demo Kafka topic."""
+
+import argparse
+import json
+import logging
+from datetime import UTC, datetime, timedelta
+
+from config import MODE, ROOT, TOPIC, atomic_json, read_json
+from producer import kafka_producer, publish
+
+LOGGER = logging.getLogger(__name__)
+
+
+def make_event(
+    event_id: str | None,
+    timestamp: datetime,
+    wiki: str,
+    title: str,
+    *,
+    bot: bool = False,
+    kind: str = "edit",
+    rcid: int = 100,
+) -> dict[str, object]:
+    """Build one fixture event in Wikimedia's RecentChange shape."""
+    language = wiki.removesuffix("wiki")
+    meta: dict[str, object] = {
+        "dt": timestamp.isoformat(),
+        "domain": f"{language}.wikipedia.org",
+    }
+    if event_id is not None:
+        meta["id"] = event_id
+
+    return {
+        "meta": meta,
+        "wiki": wiki,
+        "title": title,
+        "type": kind,
+        "bot": bot,
+        "id": rcid,
+        "timestamp": int(timestamp.timestamp()),
+    }
+
+
+def main() -> None:
+    """Publish the selected group of demo events to Kafka."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("step", choices=("first", "second", "crash"))
+    args = parser.parse_args()
+
+    if MODE != "demo":
+        raise SystemExit("Set LAB_MODE=demo to publish fixture messages.")
+
+    # Use one saved time anchor so the fixture's event times stay consistent.
+    anchor_path = ROOT / "fixture_anchor.json"
+    anchor_value = read_json(anchor_path, {}).get("utc")
+
+    if anchor_value is not None and not isinstance(anchor_value, str):
+        raise TypeError(f"{anchor_path} field 'utc' must be a string")
+
+    if anchor_value:
+        anchor = datetime.fromisoformat(anchor_value)
+    elif args.step == "first":
+        anchor = datetime.now(tz=UTC).replace(second=0, microsecond=0)
+        atomic_json(anchor_path, {"utc": anchor.isoformat()})
+    else:
+        raise SystemExit("Publish the 'first' fixture to establish its time anchor.")
+
+    edit_a = make_event(
+        "demo-a",
+        anchor - timedelta(seconds=70),
+        "enwiki",
+        "Kafka",
+    )
+    bot_edit = make_event(
+        "demo-b",
+        anchor - timedelta(seconds=15),
+        "nlwiki",
+        "Wikipedia",
+        bot=True,
+    )
+    late_edit = make_event(
+        "demo-c",
+        anchor - timedelta(seconds=95),
+        "enwiki",
+        "Kafka",
+    )
+    new_page = make_event(
+        None,
+        anchor,
+        "nlwiki",
+        "Streaming",
+        kind="new",
+        rcid=3004,
+    )
+    crash_edit = make_event(
+        "demo-e",
+        anchor,
+        "enwiki",
+        "Checkpointing",
+    )
+
+    fixtures: dict[str, list[dict[str, object] | str]] = {
+        "first": [edit_a, bot_edit],
+        "second": [
+            edit_a,  # Deliberate duplicate for downstream deduplication.
+            late_edit,
+            new_page,
+            "{invalid fixture JSON",
+        ],
+        "crash": [crash_edit],
+    }
+
+    kafka = kafka_producer()
+    for item in fixtures[args.step]:
+        if isinstance(item, dict):
+            key = f"{item['wiki']}:{item['title']}"
+            payload = json.dumps(item)
+        else:
+            # Keep one invalid JSON record to exercise the processing error path.
+            key = "invalid-fixture"
+            payload = item
+
+        partition, offset = publish(kafka, key, payload)
+        LOGGER.info("%s partition=%d offset=%d", TOPIC, partition, offset)
+
+
+if __name__ == "__main__":
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    main()
