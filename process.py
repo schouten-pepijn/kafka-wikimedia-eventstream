@@ -6,7 +6,8 @@ import os
 from pathlib import Path
 
 from delta import configure_spark_with_delta_pip
-from pyspark.sql import DataFrame, SparkSession
+from delta.tables import DeltaTable
+from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 
 from config import BOOTSTRAP, EDIT_TYPES, ROOT, TOPIC, WIKIS
@@ -145,12 +146,21 @@ def normalize(bronze: DataFrame) -> DataFrame:
         "offset",
     )
 
-    # Reject records that lack the identity, time, or title needed downstream.
-    return edits.where(
+    valid = edits.where(
         F.col("event_id").isNotNull()
         & F.col("event_time").isNotNull()
         & F.col("title").isNotNull()
         & (F.length(F.trim(F.col("title"))) > 0)
+    )
+
+    # Keep the same delivery if this source event was published more than once.
+    # The lowest partition and then lowest offset provide a repeatable choice.
+    event_order = Window.partitionBy("event_id").orderBy("partition", "offset")
+
+    return (
+        valid.withColumn("_event_rank", F.row_number().over(event_order))
+        .where(F.col("_event_rank") == 1)
+        .drop("_event_rank")
     )
 
 
