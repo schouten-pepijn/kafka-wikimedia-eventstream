@@ -1,4 +1,19 @@
 services:
+  dev:
+    build:
+      context: .
+      target: dev
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - spark-ivy-cache:/ivy
+    environment:
+      LAB_MODE: demo
+      BOOTSTRAP_SERVERS: kafka:19092
+      SPARK_IVY_DIR: /ivy
+    depends_on:
+      kafka:
+        condition: service_healthy
   kafka:
     image: apache/kafka:4.1.1
     # Expose Kafka to tools on this computer, only on the local machine.
@@ -41,3 +56,4 @@ services:
 
 volumes:
   broker-data:
+  spark-ivy-cache:
