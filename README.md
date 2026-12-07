@@ -4,9 +4,19 @@ A local learning project for collecting Wikipedia Recent Changes with Python, pu
 
 ## Current state
 
-The repository currently includes the Kafka service and the Python Wikimedia producer. The producer can filter events, publish them to Kafka, and resume with a saved source cursor. Spark processing, the fixture producer, the dashboard, and their Docker services are still planned work; the Dockerfile refers to files that have not been created yet.
+The repository includes Kafka, the Wikimedia producer, deterministic demo fixtures, and the first Spark step: checkpointed Kafka-to-Bronze ingestion. Producer and fixture publishing have been exercised with Kafka. `process.py` is implemented but has not yet been run end to end; Spark needs its dependency group, Java 17+, the Kafka connector, and Delta JVM artifacts. The dashboard and application services in Compose are not implemented yet.
 
 The implementation plan is kept in the intentionally Git-ignored `notes/` folder for local development.
+
+## Set up the Python development environment
+
+The dependency groups keep service packages separate. For editor imports and local producer, Spark, and test development, sync the groups you need:
+
+```powershell
+uv sync --group producer --group spark --group test
+```
+
+In VS Code, select `.venv\Scripts\python.exe` as the Python interpreter. This resolves the `pyspark` and `delta` editor imports. To run Spark directly on Windows, install a Java 17 runtime and make sure `java -version` works in the terminal. The project's current Docker Spark target already includes Java 17, so a Dev Container is another option for a consistent Spark runtime.
 
 ## Start Kafka
 
