@@ -53,6 +53,22 @@ services:
       timeout: 10s
       retries: 12
       start_period: 15s
+  dashboard:
+    build:
+      context: .
+      target: dashboard
+    environment:
+      LAB_MODE: demo
+      BOOTSTRAP_SERVERS: kafka:19092
+      DATA_DIR: /app/data
+    volumes:
+      - ./data:/app/data:ro
+    ports:
+      - "127.0.0.1:8501:8501"
+    depends_on:
+      kafka:
+        condition: service_healthy
+
 
 volumes:
   broker-data:
