@@ -3,14 +3,24 @@
 import argparse
 import logging
 import os
+from datetime import UTC, datetime
 from pathlib import Path
 
 from delta import configure_spark_with_delta_pip
 from delta.tables import DeltaTable
+from py4j.java_gateway import pre_server_shutdown
 from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 
-from config import BOOTSTRAP, EDIT_TYPES, ROOT, TOPIC, WIKIS
+from config import (
+    BOOTSTRAP,
+    EDIT_TYPES,
+    ROOT,
+    TOPIC,
+    WIKIS,
+    atomic_json,
+    read_json,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -22,12 +32,131 @@ PAYLOAD_SCHEMA = (
 
 GOLD_KEYS = ["minute_utc", "wiki", "title", "change_type"]
 
-
 # This connector version must match Spark 4.0.1 and Scala 2.13
 KAFKA_PACKAGE = "org.apache.spark:spark-sql-kafka-0-10_2.13:4.0.1"
 
 
-def spark_session() -> SparkSession:
+def format_utc_timestamp(value: datetime) -> str:
+    """Format a datetime as an ISO timestamp in UTC."""
+    # Spark timestamps can arrive as naive Python datetimes. The Spark session
+    # uses UTC, so treat a naive value as UTC before formatting it.
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+
+    return value.astimezone(tz=UTC).isoformat().replace("+00:00", "Z")
+
+
+def write_progress_snapshot(
+    bronze: DataFrame,
+    events: DataFrame,
+    *,
+    batch_id: int,
+    bronze_records: int,
+    valid_unique_events: int,
+    gold_groups_refreshed: int,
+) -> None:
+    """Atomically save the latest fully processed Kafka offsets and batch stats."""
+    progress_path = ROOT / "progress.json"
+    previous = read_json(progress_path, {})
+
+    # Keep offsets for partitions that did not have records in this batch.
+    stored_offsets = previous.get("next_offsets", {})
+    if not isinstance(stored_offsets, dict):
+        raise TypeError("progress.json field 'next_offsets' must be an object")
+
+    next_offsets: dict[str, dict[str, int]] = {}
+
+    for topic_name, partition_offsets in stored_offsets.items():
+        if not isinstance(topic_name, str) or not isinstance(partition_offsets, dict):
+            raise TypeError(
+                "progress.json 'next_offsets' must map topics to partition objects"
+            )
+
+        next_offsets[topic_name] = {}
+        for partition, next_offset in partition_offsets.items():
+            if (
+                not isinstance(partition, str)
+                or isinstance(next_offset, bool)
+                or not isinstance(next_offset, int)
+                or next_offset < 0
+            ):
+                raise TypeError(
+                    "progress.json partition offsets must be nonnegative integers"
+                )
+
+            next_offsets[topic_name][partition] = next_offset
+
+    # Collect only one aggregated row per topic and partition, not every record.
+    batch_offsets = (
+        bronze.groupBy("topic", "partition")
+        .agg(F.max("offset").alias("max_offset"))
+        .collect()
+    )
+
+    for row in batch_offsets:
+        topic_name = row["topic"]
+        partition = row["partition"]
+        max_offset = row["max_offset"]
+
+        if (
+            not isinstance(topic_name, str)
+            or partition is None
+            or max_offset is None
+        ):
+            raise ValueError("Kafka batch contains a null topic, partition, or offset")
+
+        topic_offsets = next_offsets.setdefault(topic_name, {})
+        topic_offsets[str(partition)] = int(max_offset) + 1
+
+    # Keep the greatest source event time seen so far, including when a batch
+    # contains no valid events.
+    previous_latest = previous.get("latest_source_event_time")
+    latest_times: list[datetime] = []
+
+    if previous_latest is not None:
+        if not isinstance(previous_latest, str):
+            raise TypeError(
+                "progress.json field 'latest_source_event_time' must be a string"
+            )
+
+        parsed_previous = datetime.fromisoformat(
+            previous_latest.replace("Z", "+00:00")
+        )
+        if parsed_previous.tzinfo is None:
+            parsed_previous = parsed_previous.replace(tzinfo=UTC)
+
+        latest_times.append(parsed_previous.astimezone(UTC))
+
+    batch_latest = events.agg(
+        F.max("event_time").alias("latest_event_time")
+    ).first()["latest_event_time"]
+    if batch_latest is not None:
+        if batch_latest.tzinfo is None:
+            batch_latest = batch_latest.replace(tzinfo=UTC)
+        latest_times.append(batch_latest.astimezone(UTC))
+
+    latest_source_event_time = (
+        format_utc_timestamp(max(latest_times)) if latest_times else None
+    )
+
+    snapshot: dict[str, object] = {
+        "topic": TOPIC,
+        "next_offsets": next_offsets,
+        "last_successful_batch_id": batch_id,
+        "last_batch_at": format_utc_timestamp(datetime.now(UTC)),
+        "latest_source_event_time": latest_source_event_time,
+        "last_batch_counts": {
+            "bronze_records": bronze_records,
+            "valid_unique_events": valid_unique_events,
+            "gold_groups_refreshed": gold_groups_refreshed,
+        },
+    }
+
+    # Atomic replacement prevents the dashboard from reading partial JSON.
+    atomic_json(progress_path, snapshot)
+
+
+def spark_session(*, with_kafka: bool = True) -> SparkSession:
     """Start local Spark with Delta and the Kafka source connector."""
     # Keep downloaded Maven files in local project data by default. Containers
     # can set SPARK_IVY_DIR to a mounted cache directory such as /ivy.
@@ -52,9 +181,10 @@ def spark_session() -> SparkSession:
         .config("spark.jars.repositories", "https://repo.maven.apache.org/maven2")
     )
 
+    extra_packages = [KAFKA_PACKAGE] if with_kafka else []
     builder = configure_spark_with_delta_pip(
         builder,
-        extra_packages=[KAFKA_PACKAGE],
+        extra_packages=extra_packages,
     )
     spark = builder.getOrCreate()
     spark.sparkContext.setLogLevel("WARN")
@@ -166,21 +296,32 @@ def normalize(bronze: DataFrame) -> DataFrame:
     )
 
 
-def write_silver(spark: SparkSession, events: DataFrame) -> bool:
+def write_silver(
+    spark: SparkSession,
+    events: DataFrame,
+    silver_path: Path,
+    *,
+    replace: bool = False,
+) -> bool:
     """Upsert unique events and return whether the input contained any rows."""
+    destination = str(silver_path)
+
+    if replace:
+        # A replay is a full rebuild from Bronze, so place its Silver snapshot.
+        events.write.format("delta").mode("overwrite").save(destination)
+        return True
+
     if events.isEmpty():
         return False
 
-    silver_path = str(ROOT / "silver")
-
-    # Create the Delta table on its first nonempty batch.
-    if not DeltaTable.isDeltaTable(spark, silver_path):
-        events.write.format("delta").mode("append").save(silver_path)
+    # Create the streaming Silver table on its first nonempty batch.
+    if not DeltaTable.isDeltaTable(spark, destination):
+        events.write.format("delta").mode("append").save(destination)
         return True
 
-    # Later batches insert only event IDs that Silver has not seen before.
+    # Later streaming batches insert only event IDs Silver has not seen before.
     (
-        DeltaTable.forPath(spark, silver_path)
+        DeltaTable.forPath(spark, destination)
         .alias("target")
         .merge(
             events.alias("incoming"),
@@ -224,24 +365,33 @@ def aggregate_gold(silver: DataFrame, affected_events: DataFrame) -> DataFrame:
     )
 
 
-def write_gold(spark: SparkSession, totals: DataFrame) -> None:
-    """Upsert recalculated Gold totals by their grouping keys."""
+def write_gold(
+    spark: SparkSession,
+    totals: DataFrame,
+    gold_path: Path,
+    *,
+    replace: bool = False,
+) -> None:
+    """Write Gold totals; replace the table only for a full replay."""
+    destination = str(gold_path)
+
+    if replace:
+        # Replay recalculates every Gold group from the complete Silver snapshot.
+        totals.write.format("delta").mode("overwrite").save(destination)
+        return
+
     if totals.isEmpty():
         return
 
-    gold_path = str(ROOT / "gold")
-
-    # Create the Delta table on its first nonempty batch.
-    if not DeltaTable.isDeltaTable(spark, gold_path):
-        totals.write.format("delta").mode("append").save(gold_path)
+    # Create the streaming Gold table on its first nonempty batch.
+    if not DeltaTable.isDeltaTable(spark, destination):
+        totals.write.format("delta").mode("append").save(destination)
         return
 
-    # Match each minute/wiki/title/change-type group.
     condition = " AND ".join(f"target.{key} = incoming.{key}" for key in GOLD_KEYS)
 
-    # Replace old totals or insert a group that is new to Gold.
     (
-        DeltaTable.forPath(spark, gold_path)
+        DeltaTable.forPath(spark, destination)
         .alias("target")
         .merge(totals.alias("incoming"), condition)
         .whenMatchedUpdateAll()
@@ -250,13 +400,56 @@ def write_gold(spark: SparkSession, totals: DataFrame) -> None:
     )
 
 
+def replay_bronze(spark: SparkSession, name: str) -> None:
+    """Rebuild isolated Silver and Gold tables from the mode's Bronze table."""
+    bronze_path = ROOT / "bronze"
+
+    if not DeltaTable.isDeltaTable(spark, str(bronze_path)):
+        raise FileNotFoundError(
+            f"No Bronze Delta table exists at {bronze_path}. "
+            "Run the Kafka-to-Bronze stream first."
+        )
+
+    replay_root = ROOT / "replay" / name
+    silver_path = replay_root / "silver"
+    gold_path = replay_root / "gold"
+
+    bronze = spark.read.format("delta").load(str(bronze_path))
+    events = normalize(bronze).persist()
+
+    try:
+        bronze_count = bronze.count()
+        event_count = events.count()
+
+        # Rebuild the named replay tables from the complete Bronze snapshot.
+        write_silver(spark, events, silver_path, replace=True)
+
+        silver = spark.read.format("delta").load(str(silver_path))
+        totals = aggregate_gold(silver, events)
+        gold_group_count = totals.count()
+
+        write_gold(spark, totals, gold_path, replace=True)
+
+        LOGGER.info(
+            "Replay complete name=%s bronze_records=%s silver_events=%s "
+            "gold_groups=%s output=%s",
+            name,
+            bronze_count,
+            event_count,
+            gold_group_count,
+            replay_root,
+        )
+    finally:
+        events.unpersist()
+
+
 def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
-    """Write one Kafka batch to Bronze and update Silver and Gold when valid."""
+    """Write one Kafka batch, then record progress after all writes succeed."""
     bronze = batch.withColumn("bronze_at", F.current_timestamp()).persist()
 
     try:
-        record_count = bronze.count()
-        if record_count == 0:
+        bronze_records = bronze.count()
+        if bronze_records == 0:
             return
 
         # The checkpoint and transaction ID make a retried batch safe to write again.
@@ -272,41 +465,90 @@ def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
             .save(str(ROOT / "bronze"))
         )
 
-        # Normalize this batch and add any new event IDs to silver.
+        # Normalize this batch and cache it because the count and table writes
+        # use the same Spark transformation.
         spark = bronze.sparkSession
-        events = normalize(bronze)
-        if write_silver(spark, events):
-            silver = spark.read.format("delta").load(str(ROOT / "silver"))
-            totals = aggregate_gold(silver, events)
-            write_gold(spark, totals)
+        events = normalize(bronze).persist()
+        try:
+            valid_unique_events = events.count()
+            gold_groups_refreshed = 0
 
-        LOGGER.info(
-            "Processed batch=%s raw_records=%s",
-            batch_id,
-            record_count,
-        )
+            if valid_unique_events > 0:
+                if not write_silver(spark, events, ROOT / "silver"):
+                    raise RuntimeError(
+                        "Silver skipped a batch that contains valid events"
+                    )
+
+                silver = spark.read.format("delta").load(str(ROOT / "silver"))
+                totals = aggregate_gold(silver, events)
+                gold_groups_refreshed = totals.count()
+                write_gold(spark, totals, ROOT / "gold")
+
+            # Invalid-only batches still advance progress after Bronze succeeds.
+            # For valid batches this runs only after Silver and Gold have succeeded.
+            write_progress_snapshot(
+                bronze,
+                events,
+                batch_id=batch_id,
+                bronze_records=bronze_records,
+                valid_unique_events=valid_unique_events,
+                gold_groups_refreshed=gold_groups_refreshed,
+            )
+
+            LOGGER.info(
+                "Processed batch=%s bronze_records=%s valid_unique_events=%s "
+                "gold_groups_refreshed=%s",
+                batch_id,
+                bronze_records,
+                valid_unique_events,
+                gold_groups_refreshed,
+            )
+        finally:
+            events.unpersist()
 
     finally:
         bronze.unpersist()
 
 
 def main() -> None:
-    """Run continuous Kafka ingestion or drain currently available records."""
+    """Run streaming ingestion or rebuild curated tables from Bronze."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    run_mode = parser.add_mutually_exclusive_group()
+
+    run_mode.add_argument(
         "--once",
         action="store_true",
         help="Process available Kafka records, then exit",
     )
+    run_mode.add_argument(
+        "--replay",
+        metavar="NAME",
+        help="Rebuild Silver and Gold from Bronze under replay/NAME",
+    )
+
     args = parser.parse_args()
+
+    if args.replay is not None and (
+        not args.replay
+        or args.replay in {".", ".."}
+        or "/" in args.replay
+        or "\\" in args.replay
+    ):
+        parser.error("--replay NAME must be a simple directory name")
 
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
 
-    spark = spark_session()
+    # Replay reads Delta only; streaming modes also load the Kafka connector.
+    spark = spark_session(with_kafka=args.replay is None)
+
     try:
+        if args.replay is not None:
+            replay_bronze(spark, args.replay)
+            return
+
         writer = (
             kafka_stream(spark)
             .writeStream.queryName("wikipedia-kafka-to-bronze")
