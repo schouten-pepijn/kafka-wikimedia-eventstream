@@ -1,0 +1,263 @@
+"""Display Gold activity and Spark/Kafka pipeline health."""
+
+import logging
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import cast
+from uuid import uuid4
+
+import pandas as pd
+import streamlit as st
+from confluent_kafka import Consumer, KafkaException, TopicPartition
+from deltalake import DeltaTable
+
+from config import BOOTSTRAP, ROOT, TOPIC, read_json
+
+LOGGER = logging.getLogger(__name__)
+
+GOLD_COLUMNS = {
+    "minute_utc",
+    "wiki",
+    "title",
+    "change_type",
+    "changes",
+    "bot_changes",
+}
+REFRESH_SECONDS = 5
+CHART_WINDOW_HOURS = 24
+
+
+def read_gold() -> pd.DataFrame:
+    """Read the current Gold Delta table, or return an empty table if absent."""
+    gold_path = ROOT / "gold"
+
+    # Spark creates this folder when it first writes the Gold Delta table.
+    if not (gold_path / "_delta_log").is_dir():
+        # Pandas types columns as an Index/axis, so build one explicitly.
+        return pd.DataFrame(columns=pd.Index(sorted(GOLD_COLUMNS)))
+
+    gold = DeltaTable(str(gold_path)).to_pandas()
+    missing_columns = GOLD_COLUMNS - set(gold.columns)
+    if missing_columns:
+        raise ValueError(f"Gold table is missing columns: {sorted(missing_columns)}")
+
+    # Make the chart's time axis consistently UTC.
+    gold["minute_utc"] = pd.to_datetime(
+        gold["minute_utc"],
+        utc=True,
+        errors="coerce",
+    )
+    if gold["minute_utc"].isna().to_numpy().any():
+        raise ValueError("Gold table contains an invalid minute_utc value")
+
+    gold["changes"] = pd.to_numeric(gold["changes"], errors="raise")
+    return gold
+
+
+def read_progress() -> dict[str, object] | None:
+    """Read Spark's progress snapshot, returning None when it is unavailable."""
+    try:
+        progress = read_json(ROOT / "progress.json", {})
+    except (OSError, TypeError, ValueError):
+        LOGGER.exception("Could not read the Spark progress snapshot")
+        return None
+
+    return progress or None
+
+
+def age_label(timestamp: object) -> str:
+    """Format an ISO timestamp as an age such as '12m ago'."""
+    if not isinstance(timestamp, str):
+        return "Unavailable"
+
+    try:
+        parsed = datetime.fromisoformat(timestamp)
+    except ValueError:
+        return "Unavailable"
+
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+
+    age_seconds = max(
+        0,
+        int((datetime.now(UTC) - parsed.astimezone(UTC)).total_seconds()),
+    )
+
+    if age_seconds < 60:
+        return f"{age_seconds}s ago"
+    if age_seconds < 3600:
+        return f"{age_seconds // 60}m ago"
+    return f"{age_seconds // 3600}h ago"
+
+
+def kafka_offset_counts(
+    progress: dict[str, object],
+) -> tuple[int, int] | None:
+    """Estimate retained backlog and records already passed by Kafka retention."""
+    all_offsets = progress.get("next_offsets")
+    if not isinstance(all_offsets, dict):
+        return None
+
+    topic_offsets = all_offsets.get(TOPIC)
+    if not isinstance(topic_offsets, dict):
+        return None
+
+    try:
+        # This temporary group ID is not joined: the client never subscribes,
+        # assigns partitions, polls records, or commits offsets.
+        consumer = Consumer(
+            {
+                "bootstrap.servers": BOOTSTRAP,
+                "group.id": f"wiki-dashboard-{uuid4()}",
+                "enable.auto.commit": False,
+                "enable.auto.offset.store": False,
+            }
+        )
+        if consumer is None:
+            return None
+
+        try:
+            topic_metadata = consumer.list_topics(TOPIC, timeout=5).topics.get(TOPIC)
+            if topic_metadata is None or topic_metadata.error is not None:
+                return None
+
+            backlog = 0
+            passed_retention = 0
+
+            for partition_id in topic_metadata.partitions:
+                low, high = consumer.get_watermark_offsets(
+                    TopicPartition(TOPIC, partition_id),
+                    timeout=5,
+                )
+                if low < 0 or high < 0:
+                    return None
+
+                # If Spark has not recorded this partition yet, treat its oldest
+                # currently retained offset as the next one to process.
+                next_offset = topic_offsets.get(str(partition_id), low)
+                if (
+                    isinstance(next_offset, bool)
+                    or not isinstance(next_offset, int)
+                    or next_offset < 0
+                ):
+                    return None
+
+                # Kafka may have deleted offsets below its low watermark.
+                passed_retention += max(0, low - next_offset)
+
+                # Count retained records at or after Spark's next expected offset.
+                backlog += max(0, high - max(low, next_offset))
+
+            return backlog, passed_retention
+        finally:
+            consumer.close()
+
+    except KafkaException:
+        LOGGER.exception("Could not query Kafka offsets for topic %s", TOPIC)
+        return None
+
+
+def render_dashboard() -> None:
+    """Refresh Gold activity and pipeline health every few seconds."""
+    st.title("Wikipedia Recent Changes")
+    st.caption(f"Mode: `{TOPIC.rsplit('.', maxsplit=1)[-1]}`")
+
+    try:
+        gold = read_gold()
+    except Exception:
+        # This is the dashboard's Delta-read boundary; log the details for
+        # debugging and show a short message in the page.
+        LOGGER.exception("Could not read the Gold Delta table")
+        st.error("Could not read Gold data. Check the application logs.")
+        return
+
+    progress = read_progress()
+    offset_counts = kafka_offset_counts(progress) if progress is not None else None
+
+    if progress is None:
+        st.warning("Spark progress is not available yet.")
+
+    if offset_counts is None:
+        backlog_label = "Unavailable"
+        retention_label = "Unavailable"
+    else:
+        backlog_label = f"{offset_counts[0]:,}"
+        retention_label = f"{offset_counts[1]:,}"
+
+    latest_event = (
+        progress.get("latest_source_event_time") if progress is not None else None
+    )
+    last_batch = progress.get("last_batch_at") if progress is not None else None
+    batch_id = (
+        progress.get("last_successful_batch_id") if progress is not None else None
+    )
+
+    metric_columns = st.columns(4)
+    metric_columns[0].metric(
+        "Last Spark batch",
+        str(batch_id) if batch_id is not None else "Unavailable",
+    )
+    metric_columns[1].metric("Last batch age", age_label(last_batch))
+    metric_columns[2].metric("Newest event age", age_label(latest_event))
+    metric_columns[3].metric("Approx. Kafka backlog", backlog_label)
+
+    st.metric("Offsets passed by Kafka retention", retention_label)
+    st.caption(
+        "Backlog is an estimate based on Kafka's retained offset range and "
+        "Spark's last saved next offsets. It is not a consumer-group lag value."
+    )
+
+    if gold.empty:
+        st.info("Waiting for Spark to write Gold data.")
+        return
+
+    # Gold stores one count per UTC minute and page/change type.
+    cutoff = pd.Timestamp.now(tz="UTC") - pd.Timedelta(
+        value=CHART_WINDOW_HOURS,
+        unit="h",
+    )
+    recent = gold.loc[gold["minute_utc"] >= cutoff]
+
+    st.subheader("Changes by minute")
+    if recent.empty:
+        st.info(f"No Gold activity in the last {CHART_WINDOW_HOURS} hours.")
+    else:
+        activity = (
+            recent.groupby(["minute_utc", "wiki"], as_index=False)["changes"]
+            .sum()
+            .pivot(index="minute_utc", columns="wiki", values="changes")
+            .fillna(0)
+            .sort_index()
+        )
+        st.line_chart(activity)
+
+    st.subheader("Most edited pages in the last 24 hours")
+    if recent.empty:
+        st.info("There are no pages to rank in this time window.")
+    else:
+        top_pages = (
+            recent.groupby(["wiki", "title"], as_index=False)["changes"]
+            .sum()
+            .sort_values(
+                ["changes", "wiki", "title"],
+                ascending=[False, True, True],
+            )
+            .head(10)
+        )
+        st.dataframe(top_pages, hide_index=True, width="stretch")
+
+
+st.set_page_config(page_title="Wikipedia Kafka Lab", layout="wide")
+
+
+def dashboard_fragment() -> None:
+    render_dashboard()
+
+
+# Streamlit's fragment decorator is dynamically typed; preserve the callable
+# signature so strict type checkers still know this fragment takes no arguments.
+render_fragment = cast(
+    Callable[[], None],
+    st.fragment(run_every=f"{REFRESH_SECONDS}s")(dashboard_fragment),
+)
+render_fragment()
