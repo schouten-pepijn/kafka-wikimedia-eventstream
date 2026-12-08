@@ -98,11 +98,7 @@ def write_progress_snapshot(
         partition = row["partition"]
         max_offset = row["max_offset"]
 
-        if (
-            not isinstance(topic_name, str)
-            or partition is None
-            or max_offset is None
-        ):
+        if not isinstance(topic_name, str) or partition is None or max_offset is None:
             raise ValueError("Kafka batch contains a null topic, partition, or offset")
 
         topic_offsets = next_offsets.setdefault(topic_name, {})
@@ -119,17 +115,15 @@ def write_progress_snapshot(
                 "progress.json field 'latest_source_event_time' must be a string"
             )
 
-        parsed_previous = datetime.fromisoformat(
-            previous_latest.replace("Z", "+00:00")
-        )
+        parsed_previous = datetime.fromisoformat(previous_latest.replace("Z", "+00:00"))
         if parsed_previous.tzinfo is None:
             parsed_previous = parsed_previous.replace(tzinfo=UTC)
 
         latest_times.append(parsed_previous.astimezone(UTC))
 
-    batch_latest = events.agg(
-        F.max("event_time").alias("latest_event_time")
-    ).first()["latest_event_time"]
+    batch_latest = events.agg(F.max("event_time").alias("latest_event_time")).first()[
+        "latest_event_time"
+    ]
     if batch_latest is not None:
         if batch_latest.tzinfo is None:
             batch_latest = batch_latest.replace(tzinfo=UTC)
@@ -480,9 +474,14 @@ def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
                     )
 
                 silver = spark.read.format("delta").load(str(ROOT / "silver"))
-                totals = aggregate_gold(silver, events)
-                gold_groups_refreshed = totals.count()
-                write_gold(spark, totals, ROOT / "gold")
+                # Cache Gold totals so counting and writing reuse the Silver scan.
+                totals = aggregate_gold(silver, events).persist()
+                try:
+                    gold_groups_refreshed = totals.count()
+                    if gold_groups_refreshed > 0:
+                        write_gold(spark, totals, ROOT / "gold")
+                finally:
+                    totals.unpersist()
 
             # Invalid-only batches still advance progress after Bronze succeeds.
             # For valid batches this runs only after Silver and Gold have succeeded.
