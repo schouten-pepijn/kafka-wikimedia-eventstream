@@ -4,7 +4,7 @@ A local learning project for collecting Wikipedia Recent Changes with Python, pu
 
 ## Current state
 
-The repository includes Kafka, the Wikimedia producer, deterministic demo fixtures, checkpointed Bronze, Silver, and Gold processing, a Bronze replay command, atomic Spark progress snapshots, and a Streamlit dashboard available through Docker Compose at `http://localhost:8501`. The dashboard refreshes its view every 5 seconds and reads committed Gold data, Spark progress, and Kafka offset watermarks. The end-to-end live producer/Spark/dashboard flow and controlled restart recovery still need to be demonstrated.
+The repository includes Kafka, the Wikimedia producer, deterministic demo fixtures, checkpointed Bronze, Silver, and Gold processing, a Bronze replay command, atomic Spark progress snapshots, and a Streamlit dashboard available through Docker Compose at `http://localhost:8501`. The dashboard refreshes its view every 5 seconds and reads committed Gold data, Spark progress, and Kafka offset watermarks. A live-mode producer/Spark/dashboard flow has been observed with populated top-page results; stable catch-up to current events and controlled restart recovery remain to be demonstrated.
 
 See [PROJECT_OUTLINE.md](PROJECT_OUTLINE.md) for the architecture, data model, current implementation status, validation evidence, and remaining milestones.
 

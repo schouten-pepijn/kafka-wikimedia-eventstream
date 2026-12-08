@@ -14,7 +14,7 @@ The pipeline uses a Python producer to read Wikimedia EventStreams and publish s
 2. **Silver** parses valid events, applies the lab's filters, and keeps one canonical row per event ID.
 3. **Gold** stores event counts by UTC minute, wiki, page title, and change type.
 
-The Bronze-to-Gold stream, isolated replay, and a read-only Streamlit dashboard are implemented. The dashboard refreshes its view every five seconds and reads committed Gold data, Spark progress, and Kafka offset watermarks. The end-to-end producer-to-dashboard live flow and controlled restart recovery still need to be demonstrated.
+The Bronze-to-Gold stream, isolated replay, and a read-only Streamlit dashboard are implemented. The dashboard refreshes its view every five seconds and reads committed Gold data, Spark progress, and Kafka offset watermarks. A live-mode producer-to-dashboard flow has been observed, including Spark batches and populated top-page results. Spark was still catching up when last checked; stable freshness and controlled restart recovery remain to be demonstrated.
 
 ## 2. Learning objectives
 
@@ -200,7 +200,7 @@ Local event data, cursor files, checkpoints, Delta tables, and local implementat
 - A late-event check that updated the affected Gold bucket in its original UTC minute.
 - Repeated Silver and Gold writes that preserved the same final counts.
 - `dashboard.py` reads the Gold Delta table, `progress.json`, and Kafka retained offset bounds. It shows a 24-hour activity chart, a top-pages table, freshness metrics, approximate retained backlog, and offsets below Kafka's low watermark. The page fragment refreshes every 5 seconds.
-- The dashboard Docker image was built and run through Compose, and the user opened it at `http://localhost:8501`. The browser showed demo mode, Spark batch 4, last batch age around 1 hour, newest event age around 18 hours, backlog 0, and offsets passed by retention 0, with the Gold activity chart. This verifies the dashboard reads the stored demo snapshot; it does not demonstrate a live producer/Spark flow. The copied output showed the top-pages section heading but did not include table rows.
+- The dashboard Docker image was built and run through Compose, and the user opened it at `http://localhost:8501`. In demo mode it showed batch 4, last batch age around 1 hour, newest event age around 18 hours, backlog 0, and offsets passed by retention 0. In live mode, the user confirmed that the dashboard worked and showed populated top-page rows, including `Spencer Frankl` (30 changes) and `User:Zunkir/sandbox` (28). This confirms live data reached Gold and the dashboard. At a later check, batch processing continued while backlog fluctuated around 555 and newest event age was around 22 hours, so catch-up to current source events has not yet been confirmed.
 
 These are recorded results from user-run commands in the local development environment. The full checks were not rerun as part of writing this outline.
 
@@ -227,7 +227,7 @@ The following observations have been recorded during incremental development:
 | Spark/Delta demo | Bronze 8, Silver 5, Gold 4 groups, totals 5 changes and 1 bot change. | Local demo evidence for the captured snapshot. |
 | Bronze replay | `baseline` replay ran twice with Bronze 8, Silver 5, Gold 4; two-sided comparisons found zero differences for streaming versus replay Silver and Gold after each run. | Validated for the captured demo snapshot; no automated replay regression test yet. |
 | Spark progress snapshot | A valid batch wrote offset 9, one Bronze record, one valid event, and one refreshed Gold group. A following malformed-only batch advanced next offset to 10, reported zero valid events/Gold groups, and preserved the latest source event time. | Confirmed in the Dev Container for the current single-partition demo; multi-partition and failed-write behavior remain unverified. |
-| Dashboard in Compose | The dashboard image started, Streamlit served port 8501, and the user opened `http://localhost:8501`. The page showed demo mode, batch 4, last batch age about 1 hour, newest event age about 18 hours, backlog 0, retention-passed offsets 0, and the activity chart. | Confirms Compose/browser operation and reads of the existing snapshot. No new producer/Spark data flow was active; the page table rows were not included in the pasted output. |
+| Dashboard in Compose | The user opened `http://localhost:8501` in demo mode and later switched the dashboard and development service to live mode. Producer logs showed HTTP 200 and `resuming=True`; Spark processed multiple live batches, including batches of 541, 942, 269, and 604 Bronze records. The user then confirmed the live dashboard showed top-page rows, including `Spencer Frankl` with 30 changes and `User:Zunkir/sandbox` with 28. | Confirms live records reached Spark/Gold and appeared in the dashboard. The last reported backlog was about 555 and newest event age about 22 hours; the stream had not yet been shown caught up to current events. |
 | Late-event correction | The affected `enwiki / Kafka / edit` group changed from one to two events in the original 21:19 UTC minute. | Demonstrated with local fixtures, not a long-running production feed. |
 
 ## 12. Remaining implementation plan
@@ -262,9 +262,9 @@ The following observations have been recorded during incremental development:
 - The page-ranking rows are visible and correct for the current Gold snapshot.
 - Backlog grows while Spark is stopped and falls after checkpoint-based catch-up.
 
-### Next validation — Normal near-real-time flow
+### Next validation — Confirm live catch-up
 
-Before testing recovery, run the producer and Spark continuously with matching topic and data-root settings. Configure the dashboard for the same mode, then confirm that a new event updates Gold and appears on the page. The current Compose dashboard is pinned to demo mode, while producer and Spark are not Compose services. Expected dashboard latency is bounded by Spark's 15-second micro-batch trigger, processing time, and the dashboard's 5-second refresh; this is near-real-time behavior, not a hard real-time guarantee.
+The producer, continuous Spark query, live-mode dashboard, and populated top-pages table have now been observed together. Keep the stream running and compare backlog and newest-event age over time until Spark is caught up to current events. The last reported backlog was about 555 and the newest processed event was about 22 hours old, while the backlog fluctuated. Compose runs Kafka and the dashboard; the producer and Spark are still launched separately. Expected update latency is bounded by Spark's 15-second micro-batch trigger, processing time, and the dashboard's 5-second refresh; this is near-real-time behavior, not a hard real-time guarantee.
 
 ### Milestone 2 — Deterministic recovery demonstration
 
