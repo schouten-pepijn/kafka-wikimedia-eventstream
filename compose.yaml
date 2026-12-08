@@ -8,7 +8,7 @@ services:
       - .:/workspace
       - spark-ivy-cache:/ivy
     environment:
-      LAB_MODE: demo
+      LAB_MODE: ${LAB_MODE:-demo}
       BOOTSTRAP_SERVERS: kafka:19092
       SPARK_IVY_DIR: /ivy
     depends_on:
@@ -58,7 +58,7 @@ services:
       context: .
       target: dashboard
     environment:
-      LAB_MODE: demo
+      LAB_MODE: ${LAB_MODE:-demo}
       BOOTSTRAP_SERVERS: kafka:19092
       DATA_DIR: /app/data
     volumes:
