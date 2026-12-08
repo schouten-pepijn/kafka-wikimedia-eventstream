@@ -222,6 +222,32 @@ def aggregate_gold(silver: DataFrame, affected_events: DataFrame) -> DataFrame:
     )
 
 
+def write_gold(spark: SparkSession, totals: DataFrame) -> None:
+    """Upsert recalculated Gold totals by their grouping keys."""
+    if totals.isEmpty():
+        return
+
+    gold_path = str(ROOT / "gold")
+
+    # Create the Delta table on its first nonempty batch.
+    if not DeltaTable.isDeltaTable(spark, gold_path):
+        totals.write.format("delta").mode("append").save(gold_path)
+        return
+
+    # Match each minute/wiki/title/change-type group.
+    condition = " AND ".join(f"target.{key} = incoming.{key}" for key in GOLD_KEYS)
+
+    # Replace old totals or insert a group that is new to Gold.
+    (
+        DeltaTable.forPath(spark, gold_path)
+        .alias("target")
+        .merge(totals.alias("incoming"), condition)
+        .whenMatchedUpdateAll()
+        .whenNotMatchedInsertAll()
+        .execute()
+    )
+
+
 def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
     """Write one Kafka microbatch to Bronze and upsert valid events to Silver."""
     bronze = batch.withColumn("bronze_at", F.current_timestamp()).persist()
