@@ -20,6 +20,8 @@ PAYLOAD_SCHEMA = (
     "id LONG, timestamp LONG, wiki STRING, title STRING, type STRING, bot BOOLEAN"
 )
 
+GOLD_KEYS = ["minute_utc", "wiki", "title", "change_type"]
+
 
 # This connector version must match Spark 4.0.1 and Scala 2.13
 KAFKA_PACKAGE = "org.apache.spark:spark-sql-kafka-0-10_2.13:4.0.1"
