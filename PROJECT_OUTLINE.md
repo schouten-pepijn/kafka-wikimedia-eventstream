@@ -14,7 +14,7 @@ The pipeline uses a Python producer to read Wikimedia EventStreams and publish s
 2. **Silver** parses valid events, applies the lab's filters, and keeps one canonical row per event ID.
 3. **Gold** stores event counts by UTC minute, wiki, page title, and change type.
 
-The completed learning path will also include an isolated replay from Bronze, a dashboard for activity and pipeline health, and demonstrations of restart and recovery behavior.
+The Bronze-to-Gold stream and isolated replay are implemented. The remaining learning path is to add a dashboard for activity and pipeline health, then demonstrate controlled failure and restart recovery.
 
 ## 2. Learning objectives
 
@@ -39,7 +39,8 @@ The lab is designed to make these concepts concrete:
 - A live producer for the public Wikimedia Recent Changes stream.
 - Deterministic synthetic events for repeatable exercises without depending on live traffic.
 - A local Spark and Delta processing pipeline.
-- A future dashboard and a separate Bronze replay workflow.
+- A separate Bronze replay workflow, which is implemented and validated for the recorded demo snapshot.
+- A future dashboard for activity and pipeline health.
 - A Dev Container that provides a consistent Linux-based Python/Spark development environment.
 
 ### Not included
@@ -61,13 +62,13 @@ flowchart LR
     S --> B[Bronze Delta: raw Kafka records]
     S --> L[Silver Delta: valid unique events]
     L --> G[Gold Delta: minute-level counts]
-    B -. planned isolated rebuild .-> R[Replay output]
+    B --> R[Named replay output]
     G -. planned read-only source .-> D[Streamlit dashboard]
     K -. planned backlog view .-> D
     KL -. planned backlog view .-> D
 ```
 
-The demo and live modes use separate Kafka topics and local data roots. The streaming job writes each nonempty Kafka batch to Bronze first, then updates Silver and Gold when that batch contains valid events. Replay is planned to read Bronze directly and write to a separate destination so it cannot overwrite streaming tables or checkpoints.
+The demo and live modes use separate Kafka topics and local data roots. The streaming job writes each nonempty Kafka batch to Bronze first, then updates Silver and Gold when that batch contains valid events. The implemented replay command reads Bronze directly and writes to a separate named destination, leaving streaming tables and checkpoints on their own paths.
 
 ## 5. Technology choices
 
@@ -188,6 +189,11 @@ Local event data, cursor files, checkpoints, Delta tables, and local implementat
 - Live producer publishing, producer-side filtering, retry classification, cursor persistence, and a bounded live restart/resume demonstration.
 - Deterministic `first` and `second` demo fixtures, including a repeated event, a late event, an event without `meta.id`, and invalid JSON.
 - Checkpointed Spark ingestion to Bronze, Silver normalization/deduplication, and Gold aggregation/upserts.
+- `process.py --replay <name>` to rebuild Silver and Gold from Bronze under `data/<mode>/replay/<name>/`, without reading Kafka or using the streaming checkpoint. The `baseline` replay ran twice against the recorded demo snapshot; both runs reported 8 Bronze rows, 5 Silver events, and 4 Gold groups.
+- Two-sided `exceptAll` comparisons after each baseline replay found zero differences between streaming and replay Silver, and zero differences between streaming and replay Gold. This verifies equality and same-name repeatability for that captured input.
+- Atomic Spark progress snapshot writing to `data/<mode>/progress.json` after the applicable Bronze/Silver/Gold writes. It records next offsets by topic and partition, batch metadata/counts, and the greatest valid source event time seen.
+- Python syntax compilation of `process.py` passed locally with Python 3.12.9 after the progress-snapshot change.
+- Dev Container runtime checks for both a valid-event batch and an invalid-only batch. The next offset advanced from 9 to 10 for the malformed-only record; that batch reported zero valid events and zero Gold groups, and retained the previous latest source event time.
 - A bounded producer pytest suite: 26 cases have been reported passing. It does not test a real live reconnect or full Spark pipeline as an automated test suite.
 - An isolated Spark run over the demo stream: 8 Bronze rows, 5 unique Silver events, and 4 Gold groups with 5 total changes and 1 bot change.
 - A late-event check that updated the affected Gold bucket in its original UTC minute.
@@ -197,13 +203,12 @@ These are recorded results from user-run commands in the local development envir
 
 ### Not implemented or not yet demonstrated
 
-- `process.py --replay <name>` to rebuild Silver and Gold from Bronze into a separate named output directory. Manual isolated processing has been exercised, but the repeatable replay command and formal output comparison are not implemented.
 - `dashboard.py` and dashboard behavior. The dashboard dependency group and Docker target exist, but the target cannot build until the application file exists.
-- A persisted Spark progress snapshot for the dashboard to compare processed offsets with Kafka's available offsets. The dashboard's planned backlog display depends on this progress information.
-- A controlled failure after a Bronze commit followed by a checkpoint-preserving restart. The `seed.py crash` fixture exists; the full crash/recovery exercise remains to be demonstrated.
+- A controlled failure after the Bronze commit followed by a checkpoint-preserving restart. The `seed.py crash` fixture exists; the full crash/recovery exercise remains to be demonstrated.
+- Progress-offset behavior with multiple Kafka partitions and the progress snapshot behavior when a Delta write fails. The current runtime evidence covers the single-partition demo and successful writes.
 - A full build and run of the producer/Spark/dashboard application images. The current Compose file defines Kafka and the dev service, not separate producer, Spark, or dashboard services.
 - A complete live showcase with a deliberately stopped Spark consumer, observed Kafka backlog growth, and catch-up after restart.
-- Automated Spark transformation/integration tests and a formal comparison proving that a named Bronze replay matches streaming Silver and Gold.
+- Automated Spark transformation/integration tests. Replay equality has been checked manually for the recorded baseline snapshot, not by an automated test suite.
 
 ## 11. Recorded validation evidence
 
@@ -217,24 +222,29 @@ The following observations have been recorded during incremental development:
 | Dev Container | Python/uv versions, PySpark and Delta imports, Java runtime, and Kafka metadata were checked in Zed. | Does not establish a clean rebuild on another computer. |
 | Producer tests | 26 pytest cases passed for retry classification, `Retry-After`, selected/skipped SSE events, and simulated cursor resume. | No full live-network retry test; no automated Spark pipeline suite. |
 | Demo fixture | `first` produced two records; `second` produced four, including duplicate, late, new-page, and malformed-JSON examples. | The `crash` fixture has not yet been used for a recovery acceptance run. |
-| Spark/Delta demo | Bronze 8, Silver 5, Gold 4 groups, totals 5 changes and 1 bot change. | Local demo evidence; the named Bronze replay comparison remains unimplemented. |
+| Spark/Delta demo | Bronze 8, Silver 5, Gold 4 groups, totals 5 changes and 1 bot change. | Local demo evidence for the captured snapshot. |
+| Bronze replay | `baseline` replay ran twice with Bronze 8, Silver 5, Gold 4; two-sided comparisons found zero differences for streaming versus replay Silver and Gold after each run. | Validated for the captured demo snapshot; no automated replay regression test yet. |
+| Spark progress snapshot | A valid batch wrote offset 9, one Bronze record, one valid event, and one refreshed Gold group. A following malformed-only batch advanced next offset to 10, reported zero valid events/Gold groups, and preserved the latest source event time. | Confirmed in the Dev Container for the current single-partition demo; multi-partition and failed-write behavior remain unverified. |
 | Late-event correction | The affected `enwiki / Kafka / edit` group changed from one to two events in the original 21:19 UTC minute. | Demonstrated with local fixtures, not a long-running production feed. |
 
 ## 12. Remaining implementation plan
 
-### Milestone 1 — Isolated Bronze replay
+### Completed milestone — Isolated Bronze replay
 
-Add `process.py --replay <name>` that reads the existing Bronze Delta table, applies the same normalization and deduplication, and writes Silver and Gold below a replay-specific directory. Replay must not use or overwrite the streaming checkpoint or streaming Silver/Gold paths.
+`process.py --replay <name>` reads the current mode's Bronze Delta table, reuses `normalize()` and `aggregate_gold()`, and rebuilds the named Silver and Gold outputs under `ROOT / "replay" / <name>`. The replay output is separate from the streaming tables and checkpoint. The `baseline` replay ran twice against the recorded 8-record Bronze snapshot. Both runs reported 5 Silver events and 4 Gold groups; two-sided comparisons found zero differences for Silver and Gold after each run. These checks cover the captured snapshot and are not an automated Spark regression suite.
 
-**Acceptance criteria:**
+### Completed milestone — Spark progress snapshot
 
-- A `baseline` replay produces the same Silver event IDs and Gold grouping keys/counts as the streaming output for the captured demo input.
-- Repeating the same replay name is safe and leaves the same results.
-- The replay does not change the streaming checkpoint, Bronze, Silver, or Gold.
+`process.py` writes the atomic snapshot after Bronze and any applicable Silver/Gold writes. In the Dev Container, a valid batch processed one record and advanced the next offset to 9. A malformed-only batch then processed one Bronze record, advanced the next offset to 10, recorded zero valid events and Gold groups, and preserved the latest valid source event time. The evidence covers the current single-partition demo; failed-write and multi-partition cases remain open.
 
-### Milestone 2 — Pipeline progress and dashboard
+**Remaining checks:**
 
-Write a small atomic progress snapshot only after the full batch has successfully updated Bronze, Silver, and Gold. Include enough information to identify each partition's last fully processed offset, batch completion time, latest source event time, and useful batch counts. Then implement `dashboard.py` to read committed Gold data and this progress snapshot, and to query Kafka's retained offset bounds without joining Spark's consumer group.
+- Check that offsets for partitions untouched by a batch remain in the snapshot when the topic uses multiple partitions.
+- Inject a failure during Delta writes and confirm the progress snapshot does not claim that failed batch as fully processed.
+
+### Milestone 1 — Dashboard
+
+Implement `dashboard.py` to read committed Gold data and the verified progress snapshot, and to query Kafka's retained offset bounds without joining Spark's consumer group.
 
 **Acceptance criteria:**
 
@@ -244,7 +254,7 @@ Write a small atomic progress snapshot only after the full batch has successfull
 - Dashboard reads do not modify Spark's consumer offsets or join its consumer group.
 - Dashboard image builds and the app opens in a browser.
 
-### Milestone 3 — Deterministic recovery demonstration
+### Milestone 2 — Deterministic recovery demonstration
 
 Run the demo on isolated or resettable state. Publish fixtures, process them, inject a failure after Bronze commits, then restart Spark with its existing checkpoint and verify convergence. Run the named Bronze replay and compare its output with the streaming tables.
 
@@ -255,7 +265,7 @@ Run the demo on isolated or resettable state. Publish fixtures, process them, in
 - Replay and streaming outputs agree on event IDs, Gold keys, and totals.
 - Results and exact commands are recorded without relying on expected counts alone.
 
-### Milestone 4 — End-to-end live showcase
+### Milestone 3 — End-to-end live showcase
 
 Run the producer, Kafka, Spark, and dashboard together for a bounded period. Stop Spark while producer and Kafka continue, observe backlog growth, then restart Spark and observe catch-up from the checkpoint. Stop services cleanly and verify that the documented local state can resume as intended.
 
