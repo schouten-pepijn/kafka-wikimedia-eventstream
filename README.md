@@ -6,6 +6,8 @@ A local learning project for collecting Wikipedia Recent Changes with Python, pu
 
 The repository includes Kafka, the Wikimedia producer, deterministic demo fixtures, and checkpointed Bronze, Silver, and Gold processing. An isolated run in the Zed Dev Container produced 8 Bronze records, 5 unique Silver events, and 4 Gold groups totaling 5 changes and 1 bot change. A late event also correctly updated its original Gold minute. A dedicated Bronze replay command and the dashboard remain to be implemented.
 
+See [PROJECT_OUTLINE.md](PROJECT_OUTLINE.md) for the architecture, data model, current implementation status, validation evidence, and remaining milestones.
+
 The implementation plan is kept in the intentionally Git-ignored `notes/` folder for local development.
 
 ## Set up the Python development environment
