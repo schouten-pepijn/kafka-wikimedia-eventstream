@@ -189,6 +189,37 @@ def write_silver(spark: SparkSession, events: DataFrame) -> None:
     )
 
 
+def aggregate_gold(silver: DataFrame, affected_events: DataFrame) -> DataFrame:
+    """Recompute absolute Gold counts for the minutes touched by new events."""
+    # Spark's session timezone is UTC, so these minute buckets are UTC.
+    silver_by_minute = silver.withColumn(
+        "minute_utc",
+        F.date_trunc("minute", F.col("event_time")),
+    )
+
+    # Find which Gold groups may have changed because of these events.
+    affected_keys = (
+        affected_events.withColumn(
+            "minute_utc",
+            F.date_trunc("minute", F.col("event_time")),
+        )
+        .select(*GOLD_KEYS)
+        .distinct()
+    )
+
+    # Recount all Silver events in each affected group, including late arrivals.
+    affected_silver = silver_by_minute.join(
+        affected_keys,
+        on=GOLD_KEYS,
+        how="left_semi",
+    )
+
+    return affected_silver.groupBy(*GOLD_KEYS).agg(
+        F.count(F.lit(1)).alias("changes"),
+        F.sum(F.col("is_bot").cast("long")).alias("bot_changes"),
+    )
+
+
 def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
     """Write one Kafka microbatch to Bronze and upsert valid events to Silver."""
     bronze = batch.withColumn("bronze_at", F.current_timestamp()).persist()
