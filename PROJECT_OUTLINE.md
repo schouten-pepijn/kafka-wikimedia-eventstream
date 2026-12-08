@@ -14,7 +14,7 @@ The pipeline uses a Python producer to read Wikimedia EventStreams and publish s
 2. **Silver** parses valid events, applies the lab's filters, and keeps one canonical row per event ID.
 3. **Gold** stores event counts by UTC minute, wiki, page title, and change type.
 
-The Bronze-to-Gold stream and isolated replay are implemented. The remaining learning path is to add a dashboard for activity and pipeline health, then demonstrate controlled failure and restart recovery.
+The Bronze-to-Gold stream, isolated replay, and a read-only Streamlit dashboard are implemented. The dashboard refreshes its view every five seconds and reads committed Gold data, Spark progress, and Kafka offset watermarks. The end-to-end producer-to-dashboard live flow and controlled restart recovery still need to be demonstrated.
 
 ## 2. Learning objectives
 
@@ -40,7 +40,7 @@ The lab is designed to make these concepts concrete:
 - Deterministic synthetic events for repeatable exercises without depending on live traffic.
 - A local Spark and Delta processing pipeline.
 - A separate Bronze replay workflow, which is implemented and validated for the recorded demo snapshot.
-- A future dashboard for activity and pipeline health.
+- A read-only Streamlit dashboard for activity and pipeline health, available as a Docker Compose service.
 - A Dev Container that provides a consistent Linux-based Python/Spark development environment.
 
 ### Not included
@@ -63,9 +63,9 @@ flowchart LR
     S --> L[Silver Delta: valid unique events]
     L --> G[Gold Delta: minute-level counts]
     B --> R[Named replay output]
-    G -. planned read-only source .-> D[Streamlit dashboard]
-    K -. planned backlog view .-> D
-    KL -. planned backlog view .-> D
+    G --> D[Read-only Streamlit dashboard]
+    K -. Kafka watermark query .-> D
+    KL -. Kafka watermark query .-> D
 ```
 
 The demo and live modes use separate Kafka topics and local data roots. The streaming job writes each nonempty Kafka batch to Bronze first, then updates Silver and Gold when that batch contains valid events. The implemented replay command reads Bronze directly and writes to a separate named destination, leaving streaming tables and checkpoints on their own paths.
@@ -82,11 +82,11 @@ The demo and live modes use separate Kafka topics and local data roots. The stre
 | Processing | PySpark 4.0.1 and Java 17 | Checkpointed stream processing and transformations |
 | Kafka connector | Spark Kafka connector 4.0.1 for Scala 2.13 | Spark's Kafka source integration |
 | Storage | Delta Lake 4.0.0 on local disk | Bronze, Silver, and Gold tables |
-| Planned dashboard | Streamlit, pandas, and `deltalake` | Read Gold and display Kafka/pipeline health |
+| Dashboard | Streamlit, pandas, and `deltalake` | Read Gold and display Kafka/pipeline health; refresh view every 5 seconds |
 | Local runtime | Docker Compose and Dev Containers | Run Kafka and develop in a consistent environment |
 | Tests | pytest | Producer retry, event-handling, and cursor behavior |
 
-Dependency groups keep producer, Spark, dashboard, and test packages separate. The dashboard dependencies and Docker target are present, but the dashboard application itself is not implemented yet.
+Dependency groups keep producer, Spark, dashboard, and test packages separate. The dashboard application and Docker target are implemented, and Compose starts the dashboard with a read-only mount of the shared local data folder.
 
 ## 6. Event and table contracts
 
@@ -172,8 +172,9 @@ Local event data, cursor files, checkpoints, Delta tables, and local implementat
 | `process.py` | Kafka-to-Bronze/Silver/Gold Spark Structured Streaming job; supports continuous mode and `--once` |
 | `tests/test_producer.py` | pytest checks for retry rules, SSE event handling, and cursor recovery behavior |
 | `pyproject.toml`, `uv.lock` | Python constraints, dependency groups, and locked dependencies |
-| `Dockerfile` | Producer, Spark, Dev Container, and planned dashboard build targets |
-| `compose.yaml` | Kafka and development services; producer/Spark/dashboard service orchestration is not yet configured here |
+| `dashboard.py` | Read-only Gold activity, Spark freshness, and approximate Kafka backlog dashboard |
+| `Dockerfile` | Producer, Spark, Dev Container, and dashboard build targets |
+| `compose.yaml` | Kafka, development, and dashboard services. Producer and Spark remain manually run from host/dev terminals. |
 | `.devcontainer/devcontainer.json` | Dev Container configuration; confirmed working with Zed |
 | `README.md` | Short introduction and current Windows/PowerShell setup instructions |
 | `notes/Wikipedia_Kafka_Streaming_Lab.md` | Detailed local implementation guide; intentionally ignored by Git |
@@ -198,15 +199,16 @@ Local event data, cursor files, checkpoints, Delta tables, and local implementat
 - An isolated Spark run over the demo stream: 8 Bronze rows, 5 unique Silver events, and 4 Gold groups with 5 total changes and 1 bot change.
 - A late-event check that updated the affected Gold bucket in its original UTC minute.
 - Repeated Silver and Gold writes that preserved the same final counts.
+- `dashboard.py` reads the Gold Delta table, `progress.json`, and Kafka retained offset bounds. It shows a 24-hour activity chart, a top-pages table, freshness metrics, approximate retained backlog, and offsets below Kafka's low watermark. The page fragment refreshes every 5 seconds.
+- The dashboard Docker image was built and run through Compose, and the user opened it at `http://localhost:8501`. The browser showed demo mode, Spark batch 4, last batch age around 1 hour, newest event age around 18 hours, backlog 0, and offsets passed by retention 0, with the Gold activity chart. This verifies the dashboard reads the stored demo snapshot; it does not demonstrate a live producer/Spark flow. The copied output showed the top-pages section heading but did not include table rows.
 
 These are recorded results from user-run commands in the local development environment. The full checks were not rerun as part of writing this outline.
 
 ### Not implemented or not yet demonstrated
 
-- `dashboard.py` and dashboard behavior. The dashboard dependency group and Docker target exist, but the target cannot build until the application file exists.
 - A controlled failure after the Bronze commit followed by a checkpoint-preserving restart. The `seed.py crash` fixture exists; the full crash/recovery exercise remains to be demonstrated.
 - Progress-offset behavior with multiple Kafka partitions and the progress snapshot behavior when a Delta write fails. The current runtime evidence covers the single-partition demo and successful writes.
-- A full build and run of the producer/Spark/dashboard application images. The current Compose file defines Kafka and the dev service, not separate producer, Spark, or dashboard services.
+- Compose services for the producer and Spark are not configured. The producer currently runs on the host and Spark runs from the Dev Container; the dashboard is a Compose service.
 - A complete live showcase with a deliberately stopped Spark consumer, observed Kafka backlog growth, and catch-up after restart.
 - Automated Spark transformation/integration tests. Replay equality has been checked manually for the recorded baseline snapshot, not by an automated test suite.
 
@@ -225,6 +227,7 @@ The following observations have been recorded during incremental development:
 | Spark/Delta demo | Bronze 8, Silver 5, Gold 4 groups, totals 5 changes and 1 bot change. | Local demo evidence for the captured snapshot. |
 | Bronze replay | `baseline` replay ran twice with Bronze 8, Silver 5, Gold 4; two-sided comparisons found zero differences for streaming versus replay Silver and Gold after each run. | Validated for the captured demo snapshot; no automated replay regression test yet. |
 | Spark progress snapshot | A valid batch wrote offset 9, one Bronze record, one valid event, and one refreshed Gold group. A following malformed-only batch advanced next offset to 10, reported zero valid events/Gold groups, and preserved the latest source event time. | Confirmed in the Dev Container for the current single-partition demo; multi-partition and failed-write behavior remain unverified. |
+| Dashboard in Compose | The dashboard image started, Streamlit served port 8501, and the user opened `http://localhost:8501`. The page showed demo mode, batch 4, last batch age about 1 hour, newest event age about 18 hours, backlog 0, retention-passed offsets 0, and the activity chart. | Confirms Compose/browser operation and reads of the existing snapshot. No new producer/Spark data flow was active; the page table rows were not included in the pasted output. |
 | Late-event correction | The affected `enwiki / Kafka / edit` group changed from one to two events in the original 21:19 UTC minute. | Demonstrated with local fixtures, not a long-running production feed. |
 
 ## 12. Remaining implementation plan
@@ -242,17 +245,26 @@ The following observations have been recorded during incremental development:
 - Check that offsets for partitions untouched by a batch remain in the snapshot when the topic uses multiple partitions.
 - Inject a failure during Delta writes and confirm the progress snapshot does not claim that failed batch as fully processed.
 
-### Milestone 1 — Dashboard
+### Completed milestone — Dashboard
 
-Implement `dashboard.py` to read committed Gold data and the verified progress snapshot, and to query Kafka's retained offset bounds without joining Spark's consumer group.
+`dashboard.py` reads committed Gold data, the progress snapshot, and Kafka's retained offset bounds without joining Spark's consumer group. Compose builds and runs the dashboard image, shares `data/` as a read-only mount, and exposes it on `127.0.0.1:8501`. The user opened the page in a browser. Its refresh interval is 5 seconds; Spark's continuous query uses a 15-second processing-time trigger. Together, these provide near-real-time updates while the producer and Spark query are active, not strict real-time delivery.
 
-**Acceptance criteria:**
+**Verified:**
 
-- Dashboard charts show recent changes and most-edited pages from Gold.
-- A zero-activity period is distinguishable from a stopped Spark job using freshness/progress information.
-- Kafka backlog is presented as an approximation based on retained Kafka offsets and the last fully processed Spark offsets; its assumptions are documented.
-- Dashboard reads do not modify Spark's consumer offsets or join its consumer group.
-- Dashboard image builds and the app opens in a browser.
+- Dashboard image starts under Compose and the app opens in a browser.
+- The page displayed Spark and event freshness, Kafka backlog/retention metrics, and the Gold activity chart for the existing demo snapshot.
+- The top-pages table is implemented; its rendered row values were not included in the user's copied output and should be visually checked during the next run.
+- The dashboard's Kafka query uses a separate temporary client and does not subscribe or commit offsets.
+
+**Still to demonstrate:**
+
+- New producer events flow through Spark into Gold and appear on the dashboard while the services are running.
+- The page-ranking rows are visible and correct for the current Gold snapshot.
+- Backlog grows while Spark is stopped and falls after checkpoint-based catch-up.
+
+### Next validation — Normal near-real-time flow
+
+Before testing recovery, run the producer and Spark continuously with matching topic and data-root settings. Configure the dashboard for the same mode, then confirm that a new event updates Gold and appears on the page. The current Compose dashboard is pinned to demo mode, while producer and Spark are not Compose services. Expected dashboard latency is bounded by Spark's 15-second micro-batch trigger, processing time, and the dashboard's 5-second refresh; this is near-real-time behavior, not a hard real-time guarantee.
 
 ### Milestone 2 — Deterministic recovery demonstration
 
@@ -267,7 +279,7 @@ Run the demo on isolated or resettable state. Publish fixtures, process them, in
 
 ### Milestone 3 — End-to-end live showcase
 
-Run the producer, Kafka, Spark, and dashboard together for a bounded period. Stop Spark while producer and Kafka continue, observe backlog growth, then restart Spark and observe catch-up from the checkpoint. Stop services cleanly and verify that the documented local state can resume as intended.
+Run the producer, Kafka, Spark, and dashboard together for a bounded period. Today Compose starts Kafka and the dashboard; the producer and Spark process are launched separately from the host and Dev Container. First verify new data reaches the dashboard with the producer and Spark query active. Then stop Spark while producer and Kafka continue, observe backlog growth, restart Spark, and observe catch-up from the checkpoint.
 
 **Acceptance criteria:**
 
