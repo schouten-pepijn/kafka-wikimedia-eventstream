@@ -1,4 +1,4 @@
-"""Read Kafka records into Bronze and curate valid events into Silver."""
+"""Read Kafka records into Bronze, curate events into Silver, and refresh Gold."""
 
 import argparse
 import logging
@@ -166,17 +166,17 @@ def normalize(bronze: DataFrame) -> DataFrame:
     )
 
 
-def write_silver(spark: SparkSession, events: DataFrame) -> None:
-    """Insert unique events into Silver without replacing existing event IDs."""
+def write_silver(spark: SparkSession, events: DataFrame) -> bool:
+    """Upsert unique events and return whether the input contained any rows."""
     if events.isEmpty():
-        return
+        return False
 
     silver_path = str(ROOT / "silver")
 
     # Create the Delta table on its first nonempty batch.
     if not DeltaTable.isDeltaTable(spark, silver_path):
         events.write.format("delta").mode("append").save(silver_path)
-        return
+        return True
 
     # Later batches insert only event IDs that Silver has not seen before.
     (
@@ -189,6 +189,8 @@ def write_silver(spark: SparkSession, events: DataFrame) -> None:
         .whenNotMatchedInsertAll()
         .execute()
     )
+
+    return True
 
 
 def aggregate_gold(silver: DataFrame, affected_events: DataFrame) -> DataFrame:
@@ -249,7 +251,7 @@ def write_gold(spark: SparkSession, totals: DataFrame) -> None:
 
 
 def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
-    """Write one Kafka microbatch to Bronze and upsert valid events to Silver."""
+    """Write one Kafka batch to Bronze and update Silver and Gold when valid."""
     bronze = batch.withColumn("bronze_at", F.current_timestamp()).persist()
 
     try:
@@ -271,11 +273,15 @@ def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
         )
 
         # Normalize this batch and add any new event IDs to silver.
+        spark = bronze.sparkSession
         events = normalize(bronze)
-        write_silver(bronze.sparkSession, events)
+        if write_silver(spark, events):
+            silver = spark.read.format("delta").load(str(ROOT / "silver"))
+            totals = aggregate_gold(silver, events)
+            write_gold(spark, totals)
 
         LOGGER.info(
-            "Processed batch=%s raw_records=%s through Bronze and Silver",
+            "Processed batch=%s raw_records=%s",
             batch_id,
             record_count,
         )
