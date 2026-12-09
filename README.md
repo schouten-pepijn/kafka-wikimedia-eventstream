@@ -4,7 +4,7 @@ A local learning project for collecting Wikipedia Recent Changes with Python, pu
 
 ## Current state
 
-The repository includes Kafka, the Wikimedia producer, deterministic demo fixtures, checkpointed Bronze, Silver, and Gold processing, a Bronze replay command, atomic Spark progress snapshots, and a Streamlit dashboard available through Docker Compose at `http://localhost:8501`. The dashboard refreshes its view every 5 seconds and reads committed Gold data, Spark progress, and Kafka offset watermarks. A live-mode producer/Spark/dashboard flow has been observed with populated top-page results. Demo-mode checkpoint-preserving recovery has been verified. A recent live sample showed backlog and event age decreasing; sustained live performance is not guaranteed.
+The repository includes Kafka, the Wikimedia producer, deterministic demo fixtures, checkpointed Bronze, Silver, and Gold processing, a Bronze replay command, atomic Spark progress snapshots, and a Streamlit dashboard available through Docker Compose at `http://localhost:8501`. The dashboard has page-scope, wiki, and event-time filters, including an all-available-dates option; it shows minute-level activity, page rankings, and pipeline health. It refreshes the page every 5 seconds and caches Gold data for up to 10 seconds. A live-mode producer/Spark/dashboard flow has been observed with populated results. Demo-mode checkpoint-preserving recovery has been verified. A recent live sample showed backlog and event age decreasing; sustained live performance is not guaranteed.
 
 See [PROJECT_OUTLINE.md](PROJECT_OUTLINE.md) for the architecture, data model, current implementation status, validation evidence, and remaining milestones.
 
@@ -34,6 +34,12 @@ task spark:live
 ```
 
 The producer task prompts for a real email address or project page. It does not save that contact in the Taskfile. Start the dashboard in live mode with `task dashboard:live`. Stop foreground processes with `Ctrl+C`; `task stack:stop` stops Compose services without deleting volumes.
+
+## Explore the dashboard
+
+The dashboard's **Page scope** choices are **Articles** (namespace 0), **Talk pages** (odd-numbered discussion namespaces), **Other pages** (other known even-numbered namespaces), and **All captured pages** (including events with an unknown namespace). Namespace labels are shown in the top-pages table; custom IDs are displayed numerically when no wiki-specific label is configured. The **Wiki** filter can show one captured wiki or all of them.
+
+The **Event time range** filter offers the last hour, 6 hours, 24 hours, 7 days, or **All available dates**. The all-dates view includes the events currently retained in Gold, not a guarantee of complete history. The dashboard reports the observed Gold time span and warns that it may contain capture gaps. Chart times use UTC; zero-valued minutes mean no captured changes and can also reflect a source or pipeline gap. The displayed Kafka backlog is an estimate from retained Kafka offsets and Spark's saved next offsets, not consumer-group lag.
 
 For a demo, run `task seed:demo:first` and then `task spark:demo:once`. Other useful shortcuts include `task seed:demo:second`, `task spark:demo:once`, `task spark:demo:replay:recovery-check`, `task topic:offsets:live`, `task progress:live`, and `task test`.
 
