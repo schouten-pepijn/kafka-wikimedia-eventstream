@@ -23,13 +23,42 @@ LOGGER = logging.getLogger(__name__)
 GOLD_COLUMNS = {
     "minute_utc",
     "wiki",
+    "namespace",
     "title",
     "change_type",
     "changes",
     "bot_changes",
 }
 REFRESH_SECONDS = 5
-CHART_WINDOW_HOURS = 24
+TIME_RANGES_HOURS: dict[str, int | None] = {
+    "Last hour": 1,
+    "Last 6 hours": 6,
+    "Last 24 hours": 24,
+    "Last 7 days": 24 * 7,
+    "All available dates": None,
+}
+NAMESPACE_LABELS = {
+    0: "Articles",
+    1: "Talk",
+    2: "User",
+    3: "User talk",
+    4: "Wikipedia project",
+    5: "Wikipedia project talk",
+    6: "File",
+    7: "File talk",
+    8: "MediaWiki",
+    9: "MediaWiki talk",
+    10: "Template",
+    11: "Template talk",
+    12: "Help",
+    13: "Help talk",
+    14: "Category",
+    15: "Category talk",
+    118: "Draft",
+    119: "Draft talk",
+    828: "Module",
+    829: "Module talk",
+}
 
 
 def read_gold() -> pd.DataFrame:
@@ -61,6 +90,12 @@ def read_gold() -> pd.DataFrame:
         raise ValueError("Gold table contains an invalid minute_utc value")
 
     gold["changes"] = pd.to_numeric(gold["changes"], errors="raise")
+    # Keep namespace IDs for filtering and add a readable label for tables.
+    namespace_ids = pd.to_numeric(gold["namespace"], errors="coerce").astype("Int64")
+    gold["namespace_label"] = namespace_ids.map(NAMESPACE_LABELS).fillna(
+        namespace_ids.astype("string").radd("Namespace ")
+    )
+    gold["namespace_label"] = gold["namespace_label"].fillna("Unknown namespace")
     return gold
 
 
@@ -246,40 +281,104 @@ def render_dashboard() -> None:
         st.info("Waiting for Spark to write Gold data.")
         return
 
-    # Gold stores one count per UTC minute and page/change type.
-    cutoff = pd.Timestamp.now(tz="UTC") - pd.Timedelta(
-        value=CHART_WINDOW_HOURS,
-        unit="h",
+    # These controls compare the page type, source wiki, and event-time window.
+    filters = st.columns(3)
+    page_scope = filters[0].selectbox(
+        "Page scope",
+        options=["Articles", "Talk pages", "Other pages", "All captured pages"],
     )
-    recent = gold.loc[gold["minute_utc"] >= cutoff]
+    available_wikis = sorted(gold["wiki"].dropna().unique().tolist())
+    selected_wiki = filters[1].selectbox(
+        "Wiki",
+        options=["All wikis", *available_wikis],
+    )
+    selected_range = filters[2].selectbox(
+        "Event time range",
+        options=list(TIME_RANGES_HOURS),
+        index=2,
+    )
 
-    st.subheader("Changes by minute")
-    if recent.empty:
-        st.info(f"No Gold activity in the last {CHART_WINDOW_HOURS} hours.")
-    else:
-        activity = (
-            recent.groupby(["minute_utc", "wiki"], as_index=False)["changes"]
-            .sum()
-            .pivot(index="minute_utc", columns="wiki", values="changes")
-            .fillna(0)
-            .sort_index()
-        )
-        st.line_chart(activity)
+    # Namespace 0 is articles; odd IDs are talk namespaces in MediaWiki.
+    namespace_ids = pd.to_numeric(gold["namespace"], errors="coerce")
+    filtered = gold
+    if page_scope == "Articles":
+        filtered = filtered.loc[namespace_ids == 0]
+    elif page_scope == "Talk pages":
+        filtered = filtered.loc[namespace_ids.notna() & (namespace_ids % 2 == 1)]
+    elif page_scope == "Other pages":
+        filtered = filtered.loc[
+            namespace_ids.notna()
+            & (namespace_ids != 0)
+            & (namespace_ids % 2 == 0)
+        ]
+    if selected_wiki != "All wikis":
+        filtered = filtered.loc[filtered["wiki"] == selected_wiki]
 
-    st.subheader("Most edited pages in the last 24 hours")
-    if recent.empty:
-        st.info("There are no pages to rank in this time window.")
+    # Gold has minute-level UTC timestamps; "All available dates" skips this filter.
+    window_hours = TIME_RANGES_HOURS[selected_range]
+    if window_hours is None:
+        selected = filtered
     else:
-        top_pages = (
-            recent.groupby(["wiki", "title"], as_index=False)["changes"]
-            .sum()
-            .sort_values(
-                ["changes", "wiki", "title"],
-                ascending=[False, True, True],
-            )
-            .head(10)
+        cutoff = pd.Timestamp.now(tz="UTC") - pd.Timedelta(value=window_hours, unit="h")
+        selected = filtered.loc[filtered["minute_utc"] >= cutoff]
+
+    available_start = gold["minute_utc"].min()
+    available_end = gold["minute_utc"].max()
+    st.caption(
+        "Namespace labels use standard MediaWiki names where known. "
+        "Other numeric IDs are wiki-specific namespaces. Unknown namespace "
+        "events appear only in All captured pages. "
+        f"Gold data currently spans {available_start:%Y-%m-%d %H:%M} to "
+        f"{available_end:%Y-%m-%d %H:%M} UTC."
+    )
+
+    if selected.empty:
+        st.info("No Gold activity matches these filters.")
+        return
+
+    # Summarize the selected rows so each KPI follows the filters above.
+    changes = int(selected["changes"].sum())
+    bot_changes = int(selected["bot_changes"].sum())
+    edits = int(selected.loc[selected["change_type"] == "edit", "changes"].sum())
+    page_creations = int(
+        selected.loc[selected["change_type"] == "new", "changes"].sum()
+    )
+    changed_pages = selected[["wiki", "namespace", "title"]].drop_duplicates().shape[0]
+    bot_share = (100 * bot_changes / changes) if changes else 0.0
+
+    metrics = st.columns(5)
+    metrics[0].metric("Changes", f"{changes:,}")
+    metrics[1].metric("Pages changed", f"{changed_pages:,}")
+    metrics[2].metric("Edits", f"{edits:,}")
+    metrics[3].metric("Page creations", f"{page_creations:,}")
+    metrics[4].metric("Bot changes", f"{bot_changes:,}", f"{bot_share:.1f}% of changes")
+
+    # The chart compares edit volume over time for each selected wiki.
+    activity = (
+        selected.groupby(["minute_utc", "wiki"], as_index=False)["changes"]
+        .sum()
+        .pivot(index="minute_utc", columns="wiki", values="changes")
+        .fillna(0)
+        .sort_index()
+    )
+    st.subheader(f"Changes by minute · {selected_range}")
+    st.line_chart(activity)
+
+    st.subheader(f"Most changed pages · {selected_range}")
+    top_pages = (
+        selected.groupby(
+            ["wiki", "namespace_label", "title"],
+            as_index=False,
+            dropna=False,
+        )["changes"]
+        .sum()
+        .sort_values(
+            ["changes", "wiki", "namespace_label", "title"],
+            ascending=[False, True, True, True],
         )
-        st.dataframe(top_pages, hide_index=True, width="stretch")
+        .head(10)
+    )
+    st.dataframe(top_pages, hide_index=True, width="stretch")
 
 
 # Streamlit page settings must be set before the page writes any content.
