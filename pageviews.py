@@ -2,7 +2,7 @@ import json
 import logging
 import os
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
@@ -14,6 +14,8 @@ WIKI_PROJECTS = {
     "nlwiki": "nl.wikipedia.org",
 }
 WATCHLIST_PATH = Path(__file__).with_name("pageviews_watchlist.json")
+PAGEVIEWS_LOOKBACK_DAYS = 30
+PAGEVIEWS_LATEST_DAY_DELAY = 3
 WIKI_API_URLS = {
     "enwiki": "https://en.wikipedia.org/w/api.php",
     "nlwiki": "https://nl.wikipedia.org/w/api.php",
@@ -31,6 +33,38 @@ class PageviewRecord:
     views: int
 
 
+class AmbiguousPageviewsResponseError(RuntimeError):
+    """AQS did not return data that can safely be interpreted as zero views."""
+
+
+def fetch_watchlist_pageviews(
+    client: httpx.Client,
+    start_date: date,
+    end_date: date,
+    watchlist_path: Path = WATCHLIST_PATH,
+) -> list[PageviewRecord]:
+    """Fetch daily pageviews for every page in the watchlist, sequentially."""
+    if start_date > end_date:
+        raise ValueError("start_date must be on or before end_date")
+
+    records: list[PageviewRecord] = []
+
+    for subject_key, wiki, candidate in load_watchlist(watchlist_path):
+        canonical_title = resolve_article_title(client, wiki, candidate)
+        records.extend(
+            fetch_daily_pageviews(
+                client,
+                subject_key,
+                wiki,
+                canonical_title,
+                start_date,
+                end_date,
+            )
+        )
+
+    return records
+
+
 def fetch_daily_pageviews(
     client: httpx.Client,
     subject_key: str,
@@ -39,7 +73,13 @@ def fetch_daily_pageviews(
     start_date: date,
     end_date: date,
 ) -> list[PageviewRecord]:
-    """Fetch and parse daily pageviews for one article over an inclusive date range."""
+    """Fetch daily counts over an inclusive range, filling omitted dates with zero.
+
+    AQS omits zero-view days from successful time-series responses. Its 404
+    response is ambiguous between zero views and data not being loaded, so that
+    A 404 or empty time series raises
+    :class:`AmbiguousPageviewsResponseError` instead of being treated as zero.
+    """
     project = WIKI_PROJECTS.get(wiki)
     if project is None:
         raise ValueError(f"Unsupported wiki: {wiki}")
@@ -62,7 +102,17 @@ def fetch_daily_pageviews(
     )
 
     response = client.get(url)
-    response.raise_for_status()
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        if response.status_code == 404:
+            raise AmbiguousPageviewsResponseError(
+                "AQS returned 404 for "
+                f"{wiki}:{canonical_title} from {start_date} through {end_date}. "
+                "The response may mean zero views or that data is not available; "
+                "it will not be recorded as zero."
+            ) from exc
+        raise
 
     payload: object = response.json()
     if not isinstance(payload, dict):
@@ -71,8 +121,14 @@ def fetch_daily_pageviews(
     items = payload.get("items")
     if not isinstance(items, list):
         raise TypeError("Pageviews API response has no items list")
+    if not items:
+        raise AmbiguousPageviewsResponseError(
+            "AQS returned no daily records for "
+            f"{wiki}:{canonical_title} from {start_date} through {end_date}; "
+            "an empty response will not be expanded into zero-view records."
+        )
 
-    records: list[PageviewRecord] = []
+    views_by_date: dict[date, int] = {}
     seen_dates: set[date] = set()
 
     for item in items:
@@ -106,11 +162,24 @@ def fetch_daily_pageviews(
             raise ValueError(f"Duplicate pageviews date: {pageview_date}")
 
         seen_dates.add(pageview_date)
-        records.append(
-            PageviewRecord(subject_key, wiki, canonical_title, pageview_date, views)
-        )
+        views_by_date[pageview_date] = views
 
-    return sorted(records, key=lambda record: record.pageview_date)
+    # AQS omits zero-view days from successful time-series responses.
+    records: list[PageviewRecord] = []
+    pageview_date = start_date
+    while pageview_date <= end_date:
+        records.append(
+            PageviewRecord(
+                subject_key,
+                wiki,
+                canonical_title,
+                pageview_date,
+                views_by_date.get(pageview_date, 0),
+            )
+        )
+        pageview_date += timedelta(days=1)
+
+    return records
 
 
 def resolve_article_title(
@@ -152,7 +221,7 @@ def resolve_article_title(
     api_error = payload.get("error")
     if isinstance(api_error, dict):
         error_code = api_error.get("code", "unknown")
-        raise TypeError(f"MediaWiki API error: {error_code}")
+        raise RuntimeError(f"MediaWiki API error: {error_code}")
 
     query = payload.get("query")
     if not isinstance(query, dict):
@@ -225,7 +294,12 @@ def load_watchlist(path: Path) -> list[tuple[str, str, str]]:
 
 
 def main() -> None:
-    """Resolve and log every candidate title in the configured watchlist."""
+    """Fetch and log a bounded pageviews sample for every watchlist article.
+
+    The latest date is held back by a few days because recent daily pageview
+    totals may not have finished arriving. Results are logged only; persistence
+    and dashboard integration are separate implementation steps.
+    """
     user_agent = os.environ.get("WIKI_USER_AGENT", "").strip()
     if not user_agent:
         raise SystemExit("Set WIKI_USER_AGENT to a lab name and your contact.")
@@ -235,22 +309,27 @@ def main() -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
 
-    entries = load_watchlist(WATCHLIST_PATH)
+    end_date = datetime.now(UTC).date() - timedelta(
+        days=PAGEVIEWS_LATEST_DAY_DELAY
+    )
+    start_date = end_date - timedelta(days=PAGEVIEWS_LOOKBACK_DAYS - 1)
     timeout = httpx.Timeout(15.0, connect=5.0)
 
     with httpx.Client(
         headers={"User-Agent": user_agent},
         timeout=timeout,
     ) as client:
-        for subject_key, wiki, candidate in entries:
-            canonical = resolve_article_title(client, wiki, candidate)
-            LOGGER.info(
-                "Resolved subject=%s wiki=%s candidate=%r canonical=%r",
-                subject_key,
-                wiki,
-                candidate,
-                canonical,
-            )
+        LOGGER.info(
+            "Fetching watchlist pageviews from %s through %s",
+            start_date,
+            end_date,
+        )
+        records = fetch_watchlist_pageviews(client, start_date, end_date)
+
+    LOGGER.info(
+        "Fetched %s daily pageview records",
+        len(records),
+    )
 
 
 if __name__ == "__main__":
