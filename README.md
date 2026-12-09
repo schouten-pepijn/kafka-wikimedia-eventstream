@@ -4,9 +4,9 @@ A local learning project for collecting Wikipedia Recent Changes with Python, pu
 
 ## Current state
 
-The repository includes Kafka, the Wikimedia producer, deterministic demo fixtures, checkpointed Bronze, Silver, and Gold processing, a Bronze replay command, atomic Spark progress snapshots, and a Streamlit dashboard available through Docker Compose at `http://localhost:8501`. The dashboard has page-scope, wiki, and event-time filters, including an all-available-dates option; it shows minute-level activity, page rankings, and pipeline health. It refreshes the page every 5 seconds and caches Gold data for up to 10 seconds. A live-mode producer/Spark/dashboard flow has been observed with populated results. Demo-mode checkpoint-preserving recovery has been verified. A recent live sample showed backlog and event age decreasing; sustained live performance is not guaranteed.
+**POC status: Complete.** The repository includes Kafka, the Wikimedia producer, deterministic demo fixtures, checkpointed Bronze, Silver, and Gold processing, a Bronze replay command, atomic Spark progress snapshots, and a Streamlit dashboard available through Docker Compose at `http://localhost:8501`. The dashboard has page-scope, wiki, and event-time filters, including an all-available-dates option; it shows minute-level activity, page rankings, and pipeline health. It refreshes the page every 5 seconds and caches Gold data for up to 10 seconds. Live-mode ingestion and dashboard output, demo recovery, replay equivalence, and automated tests have been demonstrated. This completion is for the local learning POC; it is not a sustained throughput or production-readiness guarantee. Further work is optional extension work.
 
-See [PROJECT_OUTLINE.md](PROJECT_OUTLINE.md) for the architecture, data model, current implementation status, validation evidence, and remaining milestones.
+See [PROJECT_OUTLINE.md](PROJECT_OUTLINE.md) for the architecture, data model, POC completion evidence, limitations, and recommended optional extension order.
 
 The implementation plan is kept in the intentionally Git-ignored `notes/` folder for local development.
 

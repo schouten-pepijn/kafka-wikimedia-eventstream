@@ -1,6 +1,7 @@
 # Wikipedia Kafka Streaming Lab — Project Outline
 
 - **Status date:** 2026-12-09
+- **POC status:** Complete; remaining work is optional extension work.
 - **Project type:** Local, hands-on data engineering learning project
 - **Cloud cost target:** €0. Docker, Python packages, Spark connector artifacts, and the optional live Wikimedia feed require internet access.
 
@@ -14,7 +15,7 @@ The pipeline uses a Python producer to read Wikimedia EventStreams and publish s
 2. **Silver** parses valid events, applies the lab's filters, and keeps one canonical row per event ID.
 3. **Gold** stores event counts by UTC minute, wiki, namespace, page title, and change type.
 
-The Bronze-to-Gold stream, isolated replay, and a read-only Streamlit dashboard are implemented. The dashboard provides page-scope, wiki, and event-time filters; minute-level activity; page rankings; and pipeline health. Its page fragment reruns every five seconds, while the Gold table read is cached for up to 10 seconds. A live-mode producer-to-dashboard flow has been observed, including Spark batches and populated results. Checkpoint-preserving recovery has been demonstrated in demo mode. After restoring two shuffle partitions, an 8m20s live sample showed Kafka add 992 offsets and Spark process 1,430; backlog fell from 851 to 413 and newest-event age from about 7m19s to 3m14s. This supports POC adequacy, but does not establish a sustained throughput or freshness guarantee.
+The POC is complete against the local learning-project goals below. The Bronze-to-Gold stream, isolated replay, and read-only dashboard are implemented; live flow and checkpoint-preserving recovery have been demonstrated. A measured 8m20s live sample showed backlog and event age falling, but it does not establish a sustained throughput or freshness guarantee. Remaining ideas are optional extensions, not acceptance blockers.
 
 ## 2. Learning objectives
 
@@ -299,9 +300,9 @@ The live producer, Kafka, Spark, and dashboard have already been observed togeth
 - Spark resumes from the existing checkpoint and catches up while the required Kafka offsets remain retained.
 - Any limits caused by Kafka retention, Wikimedia cursor availability, or local disk are stated.
 
-## 13. Definition of done
+## 13. POC completion
 
-The core learning project is complete when:
+**Status: Complete (2026-12-09), based on the recorded user-run evidence in this outline.** The POC meets its agreed local learning goals:
 
 1. A developer can follow the repository README and outline to start the local environment.
 2. The deterministic demo can be run repeatedly on isolated state and produces explained Bronze, Silver, and Gold results.
@@ -311,9 +312,23 @@ The core learning project is complete when:
 6. Automated producer tests pass, Spark transformation/replay checks cover the important data rules, and the application images used by the documented workflow build successfully.
 7. Documentation distinguishes completed evidence from planned behavior and explains the single-broker/local-retention limitations.
 
-## 14. Optional follow-up experiments
+## 14. Recommended optional extensions
 
-After the core project is complete, the lab can be extended with:
+The POC is complete. The article activity explorer is already implemented. If extending the project, the recommended order is:
+
+1. **Daily pageviews for a watchlist.** Join one small, cached daily pageviews dataset to captured edit counts by wiki, normalized page title, and UTC date. This adds reader attention while keeping the new source separate from the live producer.
+2. **Edit size and revision drill-down.** Extract the old/new length and revision fields already present in captured payloads; show size deltas, revision links, and minor-edit status while preserving missing values.
+3. **Pipeline health history.** Persist successful batch timings and offset estimates, then chart backlog and processing/source-to-Bronze delays with timestamp coverage. Existing counters provide a starting point.
+4. **Trending pages and editing bursts.** Compare a page's recent 15-minute activity with its earlier rate, with minimum-volume and history-coverage labels.
+5. **Page metadata and Wikidata IDs.** Resolve redirects and stable page/QID mappings through a cached MediaWiki API lookup to compare the same subject across wikis.
+6. **One additional wiki or a bounded historical capture.** Choose a specific comparison question and record the time interval and capture filters; this expands coverage and ingestion volume.
+7. **Page lifecycle events.** Capture deletion/restoration or other selected log events in a separate schema and dataset; define how these relate to edit counts before combining them.
+
+This order prioritizes a useful new analysis, then fields already retained in Bronze, then history-dependent or broader ingestion changes. It is a recommendation, not a commitment or a prerequisite for the completed POC.
+
+## 15. Optional technical experiments
+
+These are separate learning exercises beyond the product extensions above:
 
 - A topic with multiple partitions and a comparison of key choices and partition skew.
 - A second independent Kafka consumer to compare consumer-group progress with Spark checkpointing.
@@ -322,4 +337,4 @@ After the core project is complete, the lab can be extended with:
 - Producer heartbeats, reconnect counts, parse-error metrics, and latency percentiles.
 - Export of a bounded sample for a separate Databricks learning exercise.
 
-These extensions are experiments, not prerequisites for the local project's definition of done.
+These experiments are not prerequisites for the completed local POC.
