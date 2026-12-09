@@ -1,0 +1,46 @@
+{
+  "subjects": [
+    {
+      "subject_key": "amsterdam",
+      "pages": {
+        "enwiki": "Amsterdam",
+        "nlwiki": "Amsterdam"
+      }
+    },
+    {
+      "subject_key": "netherlands",
+      "pages": {
+        "enwiki": "Netherlands",
+        "nlwiki": "Nederland"
+      }
+    },
+    {
+      "subject_key": "climate_change",
+      "pages": {
+        "enwiki": "Climate change",
+        "nlwiki": "Klimaatverandering"
+      }
+    },
+    {
+      "subject_key": "artificial_intelligence",
+      "pages": {
+        "enwiki": "Artificial intelligence",
+        "nlwiki": "Kunstmatige intelligentie"
+      }
+    },
+    {
+      "subject_key": "chatgpt",
+      "pages": {
+        "enwiki": "ChatGPT",
+        "nlwiki": "ChatGPT"
+      }
+    },
+    {
+      "subject_key": "taylor_swift",
+      "pages": {
+        "enwiki": "Taylor Swift",
+        "nlwiki": "Taylor Swift"
+      }
+    }
+  ]
+}
