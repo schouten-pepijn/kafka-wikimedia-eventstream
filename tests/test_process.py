@@ -8,8 +8,14 @@ import json
 import os
 import shutil
 from datetime import datetime, timezone
+from pathlib import Path
+from types import ModuleType
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    from pyspark.sql import SparkSession
 
 
 @pytest.fixture(scope="session")
@@ -165,43 +171,38 @@ def test_normalize_filters_unselected_wikis_types_and_canary_events(
     assert process_module.normalize(bronze).count() == 0
 
 
-def test_aggregate_gold_recounts_the_full_affected_minute(spark, process_module):
-    """Refresh one touched group from all Silver rows, including a bot edit."""
+@pytest.mark.parametrize("namespace", [0, 1, None], ids=["article", "talk", "unknown"])
+def test_aggregate_gold_recounts_the_full_affected_minute(
+    spark: "SparkSession",
+    process_module: ModuleType,
+    namespace: int | None,
+) -> None:
+    """Recount a late event's group without including another namespace/minute."""
+    earlier = datetime(2026, 12, 9, 13, 0, 5)
+    later = datetime(2026, 12, 9, 13, 0, 50)
+    next_minute = datetime(2026, 12, 9, 13, 1, 10)
+    other_namespace = 0 if namespace is None else None
+    schema = (
+        "event_time TIMESTAMP, wiki STRING, namespace INT, title STRING, "
+        "change_type STRING, is_bot BOOLEAN"
+    )
     silver = spark.createDataFrame(
         [
-            {
-                "event_time": datetime(2026, 12, 9, 13, 0, 5),
-                "wiki": "enwiki",
-                "title": "Kafka",
-                "change_type": "edit",
-                "is_bot": False,
-            },
-            {
-                "event_time": datetime(2026, 12, 9, 13, 0, 50),
-                "wiki": "enwiki",
-                "title": "Kafka",
-                "change_type": "edit",
-                "is_bot": True,
-            },
-            {
-                "event_time": datetime(2026, 12, 9, 13, 1, 10),
-                "wiki": "nlwiki",
-                "title": "Streaming",
-                "change_type": "new",
-                "is_bot": False,
-            },
-        ]
+            (earlier, "enwiki", namespace, "Kafka", "edit", False),
+            (later, "enwiki", namespace, "Kafka", "edit", True),
+            (next_minute, "enwiki", namespace, "Kafka", "edit", False),
+            # Same title deliberately isolates namespace as the differing key.
+            (earlier, "enwiki", other_namespace, "Kafka", "edit", False),
+        ],
+        schema=schema,
     )
     # This represents the late event that caused the 13:00 Kafka group to refresh.
     affected_events = spark.createDataFrame(
         [
-            {
-                "event_time": datetime(2026, 12, 9, 13, 0, 50),
-                "wiki": "enwiki",
-                "title": "Kafka",
-                "change_type": "edit",
-            }
-        ]
+            (later, "enwiki", namespace, "Kafka", "edit", True),
+            (later, "enwiki", namespace, "Kafka", "edit", True),
+        ],
+        schema=schema,
     )
 
     rows = process_module.aggregate_gold(silver, affected_events).collect()
@@ -209,6 +210,7 @@ def test_aggregate_gold_recounts_the_full_affected_minute(spark, process_module)
     assert len(rows) == 1
     assert rows[0]["minute_utc"] == datetime(2026, 12, 9, 13, 0)
     assert rows[0]["wiki"] == "enwiki"
+    assert rows[0]["namespace"] == namespace
     assert rows[0]["title"] == "Kafka"
     assert rows[0]["change_type"] == "edit"
     assert rows[0]["changes"] == 2
@@ -232,6 +234,7 @@ def test_replay_rebuilds_silver_and_gold_repeatably(
         },
         "wiki": "enwiki",
         "title": "Kafka",
+        "namespace": 0,
         "type": "edit",
         "bot": False,
     }
@@ -290,15 +293,19 @@ def test_replay_rebuilds_silver_and_gold_repeatably(
         silver_rows = spark.read.format("delta").load(str(silver_path)).collect()
         gold_rows = spark.read.format("delta").load(str(gold_path)).collect()
 
+        assert len(silver_rows) == 2
+        assert len(gold_rows) == 2
         assert {
-            (row["event_id"], row["title"], row["offset"]) for row in silver_rows
+            (row["event_id"], row["namespace"], row["title"], row["offset"])
+            for row in silver_rows
         } == {
-            ("demo-a", "Kafka", 10),
-            ("demo-b", "Streaming", 13),
+            ("demo-a", 0, "Kafka", 10),
+            ("demo-b", None, "Streaming", 13),
         }
         assert {
             (
                 row["wiki"],
+                row["namespace"],
                 row["title"],
                 row["change_type"],
                 row["changes"],
@@ -306,8 +313,111 @@ def test_replay_rebuilds_silver_and_gold_repeatably(
             )
             for row in gold_rows
         } == {
-            ("enwiki", "Kafka", "edit", 1, 0),
-            ("nlwiki", "Streaming", "new", 1, 1),
+            ("enwiki", 0, "Kafka", "edit", 1, 0),
+            ("nlwiki", None, "Streaming", "new", 1, 1),
+        }
+
+
+def test_aggregate_gold_preserves_totals_across_namespaces(
+    spark: "SparkSession",
+    process_module: ModuleType,
+) -> None:
+    """Splitting by namespace must preserve the previous Gold totals."""
+    from pyspark.sql import functions as F
+
+    minute = datetime(2026, 12, 9, 13, 0)
+    silver = spark.createDataFrame(
+        [
+            (minute, "enwiki", 0, "Kafka", "edit", False),
+            (minute, "enwiki", 0, "Kafka", "edit", True),
+            (minute, "enwiki", 1, "Kafka", "edit", False),
+            (minute, "enwiki", None, "Kafka", "edit", True),
+            (minute, "nlwiki", 0, "Streaming", "new", False),
+        ],
+        schema=(
+            "event_time TIMESTAMP, wiki STRING, namespace INT, title STRING, "
+            "change_type STRING, is_bot BOOLEAN"
+        ),
+    )
+    gold = process_module.aggregate_gold(silver, silver)
+    rows = gold.collect()
+    assert len(rows) == 4
+    assert sum(row["changes"] for row in rows) == 5
+    assert sum(row["bot_changes"] for row in rows) == 2
+
+    # Compare against the old grain using the same input events.
+    old_keys = ["minute_utc", "wiki", "title", "change_type"]
+    expected = (
+        silver.withColumn("minute_utc", F.date_trunc("minute", "event_time"))
+        .groupBy(*old_keys)
+        .agg(
+            F.count("*").alias("changes"),
+            F.sum(F.col("is_bot").cast("long")).alias("bot_changes"),
+        )
+    )
+    rolled_up = gold.groupBy(*old_keys).agg(
+        F.sum("changes").alias("changes"),
+        F.sum("bot_changes").alias("bot_changes"),
+    )
+    assert set(rolled_up.collect()) == set(expected.collect())
+    assert process_module.aggregate_gold(silver, silver.limit(0)).count() == 0
+
+
+def test_write_gold_retries_late_updates_without_duplicate_unknown_groups(
+    spark: "SparkSession",
+    process_module: ModuleType,
+    tmp_path: Path,
+) -> None:
+    """Update absolute counts on retry, preserving other namespaces/minutes."""
+    minute = datetime(2026, 12, 9, 13, 0)
+    next_minute = datetime(2026, 12, 9, 13, 1)
+    schema = (
+        "event_time TIMESTAMP, wiki STRING, namespace INT, title STRING, "
+        "change_type STRING, is_bot BOOLEAN"
+    )
+    initial = spark.createDataFrame(
+        [
+            (minute, "enwiki", 0, "Kafka", "edit", False),
+            (minute, "enwiki", 1, "Kafka", "edit", False),
+            (minute, "enwiki", None, "Kafka", "edit", False),
+            (next_minute, "enwiki", 0, "Kafka", "edit", False),
+        ],
+        schema=schema,
+    )
+    gold_path = tmp_path / "gold"
+    process_module.write_gold(
+        spark, process_module.aggregate_gold(initial, initial), gold_path
+    )
+
+    # These events arrive after the next minute has already been processed.
+    late = spark.createDataFrame(
+        [
+            (minute, "enwiki", 0, "Kafka", "edit", True),
+            (minute, "enwiki", None, "Kafka", "edit", True),
+            (minute, "enwiki", 2, "Kafka", "edit", False),
+        ],
+        schema=schema,
+    )
+    silver = initial.unionByName(late)
+    totals = process_module.aggregate_gold(silver, late)
+
+    # Rewriting a committed result simulates retry after Gold was saved but
+    # before the caller recorded successful batch completion.
+    for _ in range(2):
+        process_module.write_gold(spark, totals, gold_path)
+        rows = spark.read.format("delta").load(str(gold_path)).collect()
+        assert len(rows) == 5
+        assert {
+            (row["minute_utc"], row["namespace"]): (
+                row["changes"], row["bot_changes"]
+            )
+            for row in rows
+        } == {
+            (minute, 0): (2, 1),
+            (minute, 1): (1, 0),
+            (minute, None): (2, 1),
+            (minute, 2): (1, 0),
+            (next_minute, 0): (1, 0),
         }
 
 
