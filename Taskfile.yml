@@ -98,12 +98,23 @@ tasks:
       - python -m json.tool data/live/progress.json
 
   producer:live:host:
-    desc: Run the live producer from the host; set WIKI_USER_AGENT first
+    desc: (Host) Prompt for contact details and run the live producer
     env:
       LAB_MODE: live
       BOOTSTRAP_SERVERS: localhost:9092
     cmds:
-      - uv run --group producer python producer.py
+      - >-
+        powershell -NoProfile -Command
+        '& {
+          $wikiContact = Read-Host "Enter your Wikimedia contact email or project URL";
+          if ([string]::IsNullOrWhiteSpace($wikiContact)) {
+            throw "Contact information is required."
+          };
+          $env:WIKI_USER_AGENT = "WikipediaKafkaLab/0.1 (contact: $wikiContact)";
+          Remove-Variable wikiContact;
+          uv run --group producer python producer.py;
+          exit $LASTEXITCODE
+        }'
 
   seed:demo:first:
     desc: Publish the first deterministic demo fixtures
