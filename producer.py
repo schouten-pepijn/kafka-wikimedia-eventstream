@@ -1,3 +1,10 @@
+"""Read Wikimedia's event stream and publish selected changes to Kafka.
+
+The saved SSE cursor lets the producer request a resume after reconnecting.
+Selected events move the cursor forward only after Kafka acknowledges delivery;
+ignored events can be skipped safely because they are outside this lab's data.
+"""
+
 import json
 import logging
 import os
@@ -31,7 +38,12 @@ LOGGER = logging.getLogger(__name__)
 
 
 def kafka_producer() -> Producer:
-    """Create the Kafka producer with acknowledged, idempotent delivery."""
+    """Create the Kafka producer used by the live event stream.
+
+    Idempotence and ``acks=all`` ask Kafka to confirm replicated delivery and
+    reduce duplicate writes caused by producer retries. Compression reduces
+    the size of JSON records sent over the connection.
+    """
     return Producer(
         {
             "bootstrap.servers": BOOTSTRAP,
@@ -46,7 +58,19 @@ def kafka_producer() -> Producer:
 
 
 def publish(producer: Producer, key: str, payload: str) -> tuple[int, int]:
-    """Publish one record and return its Kafka partition and offset."""
+    """Publish one record and wait for Kafka's delivery result.
+
+    Args:
+        producer: An initialized Confluent Kafka producer.
+        key: The Kafka key, used to route related page changes consistently.
+        payload: The event JSON exactly as received from Wikimedia.
+
+    Returns:
+        The partition and offset assigned to the acknowledged Kafka record.
+
+    Raises:
+        RuntimeError: If delivery times out, returns no callback, or fails.
+    """
     results: list[tuple[KafkaError | None, Message]] = []
 
     def on_delivery(error: KafkaError | None, message: Message) -> None:
@@ -79,8 +103,25 @@ def publish(producer: Producer, key: str, payload: str) -> tuple[int, int]:
 
 
 def handle_sse(event: ServerSentEvent, producer: Producer) -> bool:
-    """Filter one SSE event and publish it when it is a selected Wikipedia change."""
-    # Return True only when this event is safe for the caller to move past.
+    """Handle one SSE event and publish it if it belongs in this lab.
+
+    The return value tells the stream loop whether it may advance its saved
+    cursor. Ignored, malformed, and out-of-scope events are handled and can be
+    passed over. A selected event is handled only after ``publish`` succeeds.
+    An SSE error or Kafka delivery failure raises so the cursor does not move
+    past a potentially lost event.
+
+    Args:
+        event: One event yielded by Wikimedia's Server-Sent Events stream.
+        producer: The Kafka producer that receives selected event payloads.
+
+    Returns:
+        ``True`` when the caller may advance the source cursor.
+
+    Raises:
+        SSEError: When Wikimedia sends an SSE error event.
+        RuntimeError: When Kafka cannot acknowledge a selected event.
+    """
     if event.event != "message":
         if event.event == "error":
             raise SSEError("Wikimedia returned an SSE error event")
@@ -128,7 +169,18 @@ BACKOFF = wait_exponential_jitter(initial=1, max=60, jitter=0.5)
 
 
 def is_retryable(exc: BaseException) -> bool:
-    """Return whether a Wikimedia stream error can recover by retrying."""
+    """Return whether a stream failure is likely to recover on another try.
+
+    Network/SSE interruptions and HTTP 408, 429, and 5xx responses are
+    temporary. Other HTTP statuses usually indicate a request/configuration
+    problem and are allowed to fail immediately.
+
+    Args:
+        exc: The exception raised while connecting to or reading the stream.
+
+    Returns:
+        ``True`` when Tenacity should retry this exception.
+    """
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code
         return status >= 500 or status in {408, 429}
@@ -137,7 +189,18 @@ def is_retryable(exc: BaseException) -> bool:
 
 
 def wait_before_retry(retry_state: RetryCallState) -> float:
-    """Use exponential jitter, but honor a numeric HTTP Retry-After value."""
+    """Choose the retry delay from backoff and an optional server hint.
+
+    Tenacity supplies the failed attempt in ``retry_state``. The exponential
+    backoff spreads clients over time; a numeric ``Retry-After`` header is a
+    minimum delay, so the client never retries earlier than the server asks.
+
+    Args:
+        retry_state: Tenacity's state for the failed attempt.
+
+    Returns:
+        The number of seconds to wait before trying again.
+    """
     delay = BACKOFF(retry_state)
     outcome = retry_state.outcome
     exc = outcome.exception() if outcome is not None else None
@@ -151,7 +214,17 @@ def wait_before_retry(retry_state: RetryCallState) -> float:
 
 
 def main() -> None:
-    """Read Wikimedia events, publish selected changes, and resume after reconnects."""
+    """Run the live producer until it is stopped or a permanent error occurs.
+
+    The producer reads the last saved SSE event ID and sends it as
+    ``Last-Event-ID`` when reconnecting. It periodically saves newer IDs after
+    handled events, so a crash may replay a short overlap; Silver later
+    deduplicates events by ID.
+
+    The function requires ``WIKI_USER_AGENT`` and writes the source cursor under
+    the selected data root. It runs until interrupted or a non-retryable error
+    occurs.
+    """
     if MODE != "live":
         raise SystemExit("Use seed.py to publish fixtures in demo mode.")
 
@@ -205,7 +278,7 @@ def main() -> None:
                             cursor = event.id
                             now = time.monotonic()
 
-                            # Periodic saves limit how many recent events may replay after a crash.
+                            # Saving periodically trades a small replay window for fewer disk writes.
                             if now - last_saved_at >= 2.0:
                                 atomic_json(cursor_path, {"last_event_id": cursor})
                                 last_saved_at = now

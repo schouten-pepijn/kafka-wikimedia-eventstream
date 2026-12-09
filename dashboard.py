@@ -1,4 +1,9 @@
-"""Display Gold activity and Spark/Kafka pipeline health."""
+"""Display recent Gold activity and health signals from Spark and Kafka.
+
+This process reads Delta and JSON state directly; it does not start a Spark
+session or consume Kafka records. A small metadata query reads Kafka's retained
+offset bounds to estimate how much work remains for Spark.
+"""
 
 import logging
 from collections.abc import Callable
@@ -28,7 +33,12 @@ CHART_WINDOW_HOURS = 24
 
 
 def read_gold() -> pd.DataFrame:
-    """Read the current Gold Delta table, or return an empty table if absent."""
+    """Read Gold into pandas, or return an empty frame before the first write.
+
+    Raises:
+        ValueError: If the table is missing required columns or has invalid
+            minute timestamps.
+    """
     gold_path = ROOT / "gold"
 
     # Spark creates this folder when it first writes the Gold Delta table.
@@ -55,7 +65,11 @@ def read_gold() -> pd.DataFrame:
 
 
 def read_progress() -> dict[str, object] | None:
-    """Read Spark's progress snapshot, returning None when it is unavailable."""
+    """Read Spark's JSON progress file, or return ``None`` if it cannot be used.
+
+    A missing or malformed snapshot should make health metrics unavailable,
+    not prevent the rest of the dashboard from rendering.
+    """
     try:
         progress = read_json(ROOT / "progress.json", {})
     except (OSError, TypeError, ValueError):
@@ -66,7 +80,11 @@ def read_progress() -> dict[str, object] | None:
 
 
 def age_label(timestamp: object) -> str:
-    """Format an ISO timestamp as an age such as '12m ago'."""
+    """Format an ISO timestamp as a short age label such as ``12m ago``.
+
+    Naive timestamps are treated as UTC to match Spark's session timezone.
+    Future timestamps are shown as ``0s ago`` rather than a negative age.
+    """
     if not isinstance(timestamp, str):
         return "Unavailable"
 
@@ -93,7 +111,18 @@ def age_label(timestamp: object) -> str:
 def kafka_offset_counts(
     progress: dict[str, object],
 ) -> tuple[int, int] | None:
-    """Estimate retained backlog and records already passed by Kafka retention."""
+    """Estimate retained backlog from Kafka watermarks and Spark's next offsets.
+
+    Args:
+        progress: Snapshot written after Spark completed its last microbatch.
+
+    Returns:
+        ``(backlog, passed_retention)`` or ``None`` when the snapshot or Kafka
+        metadata is unavailable. Backlog counts retained offsets Spark has not
+        reached. Passed-retention counts offsets Kafka has already deleted.
+        This is not Kafka consumer-group lag because this dashboard does not
+        join or maintain a consumer group.
+    """
     all_offsets = progress.get("next_offsets")
     if not isinstance(all_offsets, dict):
         return None
@@ -142,10 +171,11 @@ def kafka_offset_counts(
                 ):
                     return None
 
-                # Kafka may have deleted offsets below its low watermark.
+                # The low watermark is the first retained offset; anything
+                # below it is gone and cannot be consumed from Kafka anymore.
                 passed_retention += max(0, low - next_offset)
 
-                # Count retained records at or after Spark's next expected offset.
+                # High is exclusive, so high - next counts the unread range.
                 backlog += max(0, high - max(low, next_offset))
 
             return backlog, passed_retention
@@ -158,7 +188,12 @@ def kafka_offset_counts(
 
 
 def render_dashboard() -> None:
-    """Refresh Gold activity and pipeline health every few seconds."""
+    """Render current Gold activity and pipeline health in Streamlit.
+
+    The page combines the latest saved progress snapshot, Kafka's retained
+    offset range, and Gold's 24-hour event aggregates. Streamlit reruns this
+    fragment every ``REFRESH_SECONDS``; it does not control Spark processing.
+    """
     st.title("Wikipedia Recent Changes")
     st.caption(f"Mode: `{TOPIC.rsplit('.', maxsplit=1)[-1]}`")
 
@@ -247,10 +282,12 @@ def render_dashboard() -> None:
         st.dataframe(top_pages, hide_index=True, width="stretch")
 
 
+# Streamlit page settings must be set before the page writes any content.
 st.set_page_config(page_title="Wikipedia Kafka Lab", layout="wide")
 
 
 def dashboard_fragment() -> None:
+    """Provide the no-argument function refreshed by Streamlit's fragment."""
     render_dashboard()
 
 

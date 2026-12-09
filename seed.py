@@ -21,7 +21,20 @@ def make_event(
     kind: str = "edit",
     rcid: int = 100,
 ) -> dict[str, object]:
-    """Build one fixture event in Wikimedia's RecentChange shape."""
+    """Build one deterministic fixture in Wikimedia's RecentChange shape.
+
+    Args:
+        event_id: Stable metadata ID, or ``None`` to exercise the fallback ID.
+        timestamp: Time of the edit. The fixtures pass UTC-aware datetimes.
+        wiki: Wiki database name such as ``enwiki``.
+        title: Page title used in both the payload and Kafka key.
+        bot: Whether the edit was made by a bot.
+        kind: RecentChange type, usually ``edit`` or ``new`` in this lab.
+        rcid: Numeric RecentChange ID used as a fallback identifier.
+
+    Returns:
+        A JSON-serializable event dictionary.
+    """
     language = wiki.removesuffix("wiki")
     meta: dict[str, object] = {
         "dt": timestamp.isoformat(),
@@ -42,7 +55,13 @@ def make_event(
 
 
 def main() -> None:
-    """Publish the selected group of demo events to Kafka."""
+    """Publish the requested deterministic fixture set to the demo topic.
+
+    ``first`` creates and saves a shared time anchor. ``second`` reuses it and
+    publishes a duplicate, a late event, a new page, and invalid JSON.
+    ``crash`` publishes one separate event for the recovery exercise. The
+    command writes to Kafka and updates ``fixture_anchor.json`` on first use.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("step", choices=("first", "second", "crash"))
     args = parser.parse_args()
@@ -50,7 +69,7 @@ def main() -> None:
     if MODE != "demo":
         raise SystemExit("Set LAB_MODE=demo to publish fixture messages.")
 
-    # Use one saved time anchor so the fixture's event times stay consistent.
+    # Reuse one saved time anchor so repeat runs preserve the same event times.
     anchor_path = ROOT / "fixture_anchor.json"
     anchor_value = read_json(anchor_path, {}).get("utc")
 
@@ -103,7 +122,7 @@ def main() -> None:
     fixtures: dict[str, list[dict[str, object] | str]] = {
         "first": [edit_a, bot_edit],
         "second": [
-            edit_a,  # Deliberate duplicate for downstream deduplication.
+            edit_a,  # Repeat the same ID so Silver's deduplication can be observed.
             late_edit,
             new_page,
             "{invalid fixture JSON",

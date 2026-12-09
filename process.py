@@ -1,4 +1,9 @@
-"""Read Kafka records into Bronze, curate events into Silver, and refresh Gold."""
+"""Stream Kafka records into Bronze, then build Silver and Gold Delta tables.
+
+The normal run uses Spark's checkpoint to resume Kafka offsets. The optional
+replay command reads the saved Bronze table and rebuilds separate Silver/Gold
+outputs, without reading Kafka or changing the streaming checkpoint.
+"""
 
 import argparse
 import logging
@@ -26,20 +31,31 @@ from config import (
 
 LOGGER = logging.getLogger(__name__)
 
-# Describe the event fields that Spark should read from each JSON message.
+# Read only the Wikimedia fields used by this lab; other payload fields are ignored.
 PAYLOAD_SCHEMA = (
     "meta STRUCT<id:STRING,dt:STRING,domain:STRING>, "
     "id LONG, timestamp LONG, wiki STRING, title STRING, type STRING, bot BOOLEAN"
 )
 
+# Gold has one row for each UTC minute, wiki, page title, and change type.
 GOLD_KEYS = ["minute_utc", "wiki", "title", "change_type"]
 
-# This connector version must match Spark 4.0.1 and Scala 2.13
+# The connector's Spark and Scala versions must match the installed PySpark build.
 KAFKA_PACKAGE = "org.apache.spark:spark-sql-kafka-0-10_2.13:4.0.1"
 
 
 def format_utc_timestamp(value: datetime) -> str:
-    """Format a datetime as an ISO timestamp in UTC."""
+    """Format a datetime as an ISO timestamp ending in ``Z``.
+
+    Spark may return a naive datetime even when its session timezone is UTC.
+    This function treats naive values as UTC and converts aware values to UTC.
+
+    Args:
+        value: The timestamp to serialize.
+
+    Returns:
+        An ISO-8601 string in UTC, for example ``2026-12-09T13:00:00Z``.
+    """
     # Spark timestamps can arrive as naive Python datetimes. The Spark session
     # uses UTC, so treat a naive value as UTC before formatting it.
     if value.tzinfo is None:
@@ -57,7 +73,20 @@ def write_progress_snapshot(
     valid_unique_events: int,
     gold_groups_refreshed: int,
 ) -> None:
-    """Atomically save the latest fully processed Kafka offsets and batch stats."""
+    """Write the dashboard's snapshot after a microbatch finishes successfully.
+
+    Args:
+        bronze: Raw Kafka rows for this microbatch.
+        events: Valid, deduplicated Silver-shaped events from the same batch.
+        batch_id: Spark's stable ID for this microbatch.
+        bronze_records: Number of Kafka rows written to Bronze.
+        valid_unique_events: Number of accepted events after parsing/deduping.
+        gold_groups_refreshed: Number of Gold groups recalculated for this batch.
+
+    The saved offsets are the next offsets Spark should process, so each is the
+    largest offset in the batch plus one. The file is replaced atomically only
+    after the caller has completed the Bronze/Silver/Gold writes.
+    """
     progress_path = ROOT / "progress.json"
     previous = read_json(progress_path, {})
 
@@ -153,7 +182,20 @@ def write_progress_snapshot(
 
 
 def spark_session(*, with_kafka: bool = True) -> SparkSession:
-    """Start local Spark with Delta and the Kafka source connector."""
+    """Start the local Spark session with the settings used by the lab.
+
+    Args:
+        with_kafka: Add Spark's Kafka connector when the caller reads Kafka.
+            Replay and transformation tests only need Delta, so they can pass
+            ``False`` and avoid loading the extra connector.
+
+    Returns:
+        A Spark session configured for two local workers, UTC timestamps, and
+        Delta Lake writes.
+
+    Spark also needs Java. Connector and Delta artifacts are cached under the
+    configured Ivy directory after the first download.
+    """
     # Keep downloaded Maven files in local project data by default. Containers
     # can set SPARK_IVY_DIR to a mounted cache directory such as /ivy.
     ivy_dir = Path(os.environ.get("SPARK_IVY_DIR", str(ROOT / "spark-ivy"))).resolve()
@@ -188,7 +230,20 @@ def spark_session(*, with_kafka: bool = True) -> SparkSession:
 
 
 def kafka_stream(spark: SparkSession) -> DataFrame:
-    """Read the selected Kafka topic as a stream of raw records."""
+    """Create a streaming DataFrame with Kafka coordinates and raw event text.
+
+    ``startingOffsets=earliest`` applies when Spark first starts without a
+    checkpoint. On later starts, the checkpoint takes precedence and tells
+    Spark where to resume. Each output row retains topic, partition, and offset
+    so progress can be measured and records can be traced back to Kafka.
+
+    Args:
+        spark: The configured Spark session that will read the Kafka topic.
+
+    Returns:
+        A streaming DataFrame with Kafka coordinates, the decoded message key,
+        Kafka timestamp, producer receipt timestamp, and raw JSON string.
+    """
     # The producer adds this header to measure source-to-Kafka delay.
     received_header = F.try_element_at(
         F.filter(
@@ -222,7 +277,13 @@ def kafka_stream(spark: SparkSession) -> DataFrame:
 
 
 def normalize(bronze: DataFrame) -> DataFrame:
-    """Parse valid Wikipedia edits from Bronze without writing another table."""
+    """Turn raw Bronze JSON into one row per accepted Wikipedia event.
+
+    The function parses only the fields described by ``PAYLOAD_SCHEMA``, keeps
+    the configured wikis and change types, rejects missing identity/time/title,
+    and deterministically keeps the lowest partition/offset for duplicate IDs.
+    It returns a DataFrame and does not write a Delta table.
+    """
     # Malformed JSON becomes a null event, so it can be filtered out below.
     records = bronze.withColumn(
         "event",
@@ -299,7 +360,19 @@ def write_silver(
     *,
     replace: bool = False,
 ) -> None:
-    """Upsert a nonempty batch, or replace Silver during replay."""
+    """Write Silver events either as a streaming upsert or a replay snapshot.
+
+    Args:
+        spark: The Spark session used for Delta table operations.
+        events: Normalized events, with one row per ``event_id``.
+        silver_path: Destination for the streaming or named replay table.
+        replace: Overwrite the complete destination for a full replay.
+
+    In streaming mode, ``event_id`` is the key: unseen events are inserted and
+    already-seen IDs are left alone. With ``replace=True``, the complete input
+    replaces the named replay table. The caller must pass normalized events.
+    This function writes Delta data and returns no DataFrame.
+    """
     destination = str(silver_path)
 
     if replace:
@@ -326,7 +399,20 @@ def write_silver(
 
 
 def aggregate_gold(silver: DataFrame, affected_events: DataFrame) -> DataFrame:
-    """Recompute absolute Gold counts for the minutes touched by new events."""
+    """Recount full Silver totals for Gold groups touched by this batch.
+
+    Args:
+        silver: All accepted events currently stored in Silver.
+        affected_events: Newly accepted events that identify groups to refresh.
+
+    Returns:
+        One row per affected Gold key, with total changes and bot changes.
+
+    ``affected_events`` identifies which minute/wiki/title/type groups to
+    refresh. Counts are then calculated from all matching Silver rows, not just
+    the new batch. This absolute recount makes retries safe and includes late
+    events in their original event-time minute.
+    """
     # Spark's session timezone is UTC, so these minute buckets are UTC.
     silver_by_minute = silver.withColumn(
         "minute_utc",
@@ -363,7 +449,19 @@ def write_gold(
     *,
     replace: bool = False,
 ) -> None:
-    """Write Gold totals; replace the table only for a full replay."""
+    """Write recalculated Gold groups to Delta.
+
+    Args:
+        spark: The Spark session used for Delta table operations.
+        totals: Absolute counts returned by ``aggregate_gold``.
+        gold_path: Destination for the streaming or named replay table.
+        replace: Overwrite the complete destination for a full replay.
+
+    Streaming mode merges totals using all four columns in ``GOLD_KEYS`` and
+    replaces matching counts with the new absolute totals. Replay mode replaces
+    the entire isolated Gold table because it recomputes from all Bronze rows.
+    This function writes Delta data and returns no DataFrame.
+    """
     destination = str(gold_path)
 
     if replace:
@@ -389,7 +487,16 @@ def write_gold(
 
 
 def replay_bronze(spark: SparkSession, name: str) -> None:
-    """Rebuild isolated Silver and Gold tables from the mode's Bronze table."""
+    """Rebuild isolated Silver and Gold tables from the current Bronze snapshot.
+
+    Args:
+        spark: A Spark session with Delta support; no Kafka connector is needed.
+        name: A simple replay name used under ``ROOT/replay``.
+
+    This reads Bronze but never reads Kafka or changes the live checkpoint.
+    Running the same name again overwrites only that replay's Silver and Gold
+    tables, making the result repeatable for the same Bronze input.
+    """
     bronze_path = ROOT / "bronze"
 
     if not DeltaTable.isDeltaTable(spark, str(bronze_path)):
@@ -432,7 +539,20 @@ def replay_bronze(spark: SparkSession, name: str) -> None:
 
 
 def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
-    """Write one Kafka batch, then record progress after all writes succeed."""
+    """Process one Spark microbatch in Bronze-to-Silver-to-Gold order.
+
+    Args:
+        batch: The Kafka records Spark assigned to this microbatch.
+        batch_id: Spark's stable number for this microbatch and checkpoint.
+
+    Bronze is appended first with a transaction ID based on the topic and batch
+    ID. Silver and Gold then use repeat-safe upserts. The progress snapshot is
+    written last, so it never reports success before all applicable tables
+    finish. A failure between Delta commits is expected to be repaired when
+    Spark retries the batch with the same checkpoint.
+
+    The function writes the three Delta layers and the progress JSON snapshot.
+    """
     batch_started_at = perf_counter()
     bronze = batch.withColumn("bronze_at", F.current_timestamp()).persist()
     bronze_count_seconds = 0.0
@@ -542,7 +662,13 @@ def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
 
 
 def main() -> None:
-    """Run streaming ingestion or rebuild curated tables from Bronze."""
+    """Run the selected Spark workflow and stop the session cleanly.
+
+    With no option, the function starts the continuous Kafka stream. ``--once``
+    processes currently available records and exits; ``--replay NAME`` rebuilds
+    isolated Silver/Gold tables from Bronze instead. Only one streaming writer
+    should use a mode's checkpoint and output paths at a time.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     run_mode = parser.add_mutually_exclusive_group()
 
@@ -576,7 +702,7 @@ def main() -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
 
-    # Replay reads Delta only; streaming modes also load the Kafka connector.
+    # Replay reads Delta only; streaming modes also need the Kafka connector.
     spark = spark_session(with_kafka=args.replay is None)
 
     try:
@@ -593,8 +719,10 @@ def main() -> None:
         )
 
         if args.once:
+            # availableNow drains current Kafka data and then ends the query.
             writer = writer.trigger(availableNow=True)
         else:
+            # A processing-time trigger repeatedly checks for new Kafka records.
             writer = writer.trigger(processingTime="15 seconds")
 
         writer.start().awaitTermination()

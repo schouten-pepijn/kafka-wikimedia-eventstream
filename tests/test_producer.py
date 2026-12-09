@@ -1,4 +1,8 @@
-"""Check retry rules and handling of selected Wikimedia events."""
+"""Check producer retry, filtering, and cursor behavior without live services.
+
+HTTP responses, SSE events, and Kafka publishing are represented by small test
+objects or mocks, so these checks do not contact Wikimedia or Kafka.
+"""
 
 import json
 from unittest.mock import MagicMock, Mock
@@ -30,7 +34,11 @@ def make_http_error(
 
 
 def make_retry_state(error: BaseException) -> RetryCallState:
-    """Build a Tenacity retry state containing the previous attempt's error."""
+    """Build Tenacity's state object as if one retry attempt had failed.
+
+    Passing the real state type lets the retry-wait function be tested without
+    running Tenacity's retry loop or waiting for the selected delay.
+    """
     retryer = Retrying()
     state = RetryCallState(
         retry_object=retryer,
@@ -56,6 +64,7 @@ def make_retry_state(error: BaseException) -> RetryCallState:
     ],
 )
 def test_http_status_retry_policy(status: int, expected: bool) -> None:
+    """Retry temporary HTTP errors but stop on permanent client errors."""
     assert producer.is_retryable(make_http_error(status)) is expected
 
 
@@ -68,6 +77,7 @@ def test_http_status_retry_policy(status: int, expected: bool) -> None:
     ],
 )
 def test_stream_interruptions_are_retryable(error: BaseException) -> None:
+    """Reconnect after a network interruption or an SSE stream error."""
     assert producer.is_retryable(error)
 
 
@@ -84,6 +94,7 @@ def test_stream_interruptions_are_retryable(error: BaseException) -> None:
 def test_application_failures_and_shutdown_are_not_retryable(
     error: BaseException,
 ) -> None:
+    """Do not retry application failures or explicit process shutdowns."""
     assert not producer.is_retryable(error)
 
 
@@ -102,6 +113,7 @@ def test_retry_after_is_a_minimum_wait(
     retry_after: str | None,
     expected: float,
 ) -> None:
+    """Treat numeric Retry-After as a minimum, without sleeping in the test."""
     # A fixed base delay keeps this test predictable and avoids sleeping.
     monkeypatch.setattr(producer, "BACKOFF", lambda retry_state: 3.0)
     error = make_http_error(503, retry_after)
@@ -114,6 +126,7 @@ def test_retry_after_is_a_minimum_wait(
 def test_selected_edit_is_published_and_handled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Publish an allowed edit using its wiki and title as the Kafka key."""
     publish_mock = Mock()
     monkeypatch.setattr(producer, "publish", publish_mock)
     kafka_producer = Mock()
@@ -139,6 +152,7 @@ def test_skipped_events_are_handled_without_publishing(
     monkeypatch: pytest.MonkeyPatch,
     payload: str,
 ) -> None:
+    """Skip malformed or out-of-scope events while allowing the cursor onward."""
     publish_mock = Mock()
     monkeypatch.setattr(producer, "publish", publish_mock)
     event = ServerSentEvent(event="message", data=payload, id="event-2")
@@ -153,6 +167,7 @@ def test_closed_stream_reconnects_with_last_handled_cursor(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
 ) -> None:
+    """Save a handled SSE ID and send it back when the producer reconnects."""
     event = ServerSentEvent(
         event="message",
         data='{"wiki":"dewiki","type":"edit","title":"Other wiki"}',

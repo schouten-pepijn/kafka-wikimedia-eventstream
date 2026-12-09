@@ -1,3 +1,5 @@
+"""Load shared lab settings and read or write small JSON state files."""
+
 import json
 import os
 from pathlib import Path
@@ -26,7 +28,12 @@ EDIT_TYPES = frozenset({"edit", "new"})
 
 
 def atomic_json(path: Path, value: dict[str, object]) -> None:
-    """Write a JSON object to a temporary file, then replace the target."""
+    """Write a complete JSON snapshot before making it visible at ``path``.
+
+    The temporary file is created beside the target so ``replace`` stays on the
+    same filesystem. A reader therefore sees either the previous snapshot or
+    the complete new one, rather than a partially written JSON document.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     # Finish writing the temporary file before replacing the previous snapshot.
     temporary = path.with_suffix(".tmp")
@@ -40,7 +47,12 @@ def atomic_json(path: Path, value: dict[str, object]) -> None:
 
 
 def read_json(path: Path, default: dict[str, object]) -> dict[str, object]:
-    """Read a JSON object, returning the default when the file is absent."""
+    """Read a JSON object, using ``default`` only when the file is missing.
+
+    Invalid JSON and valid JSON values that are not objects raise an error.
+    This keeps a damaged cursor or progress file from being mistaken for an
+    empty state and silently losing recovery information.
+    """
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:

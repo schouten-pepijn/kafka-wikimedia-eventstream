@@ -1,4 +1,8 @@
-"""Test the Spark transformations and Bronze replay with local fixtures."""
+"""Check Spark data rules with tiny local fixtures instead of live Kafka data.
+
+These tests start local Spark and use temporary Delta paths. They do not read
+Wikimedia or the project's live/demo tables, so they can be repeated safely.
+"""
 
 import json
 import os
@@ -10,7 +14,8 @@ import pytest
 
 @pytest.fixture(scope="session")
 def process_module():
-    """Import process only when the optional Spark dependencies are installed."""
+    """Load process only when this environment can run the Spark tests."""
+    # Producer-only host test runs may not have Spark, Delta, or a Java runtime.
     pytest.importorskip("pyspark", reason="Install the Spark dependency group")
     pytest.importorskip("delta", reason="Install the Spark dependency group")
     if shutil.which("java") is None and not os.environ.get("JAVA_HOME"):
@@ -35,6 +40,7 @@ def test_normalize_deduplicates_events_and_drops_invalid_json(
     spark,
     process_module,
 ):
+    """Keep the lowest Kafka offset for a duplicate and discard malformed JSON."""
     event = {
         "meta": {
             "id": "demo-a",
@@ -84,6 +90,7 @@ def test_normalize_deduplicates_events_and_drops_invalid_json(
 
 
 def test_normalize_builds_fallback_id_and_uses_unix_time(spark, process_module):
+    """Use RecentChange's numeric fields when metadata ID/time are missing."""
     timestamp = 1_796_678_460
     event = {
         "meta": {"domain": "nl.wikipedia.org"},
@@ -120,6 +127,7 @@ def test_normalize_filters_unselected_wikis_types_and_canary_events(
     spark,
     process_module,
 ):
+    """Exclude events outside the configured wiki/type filters and canaries."""
     received_at = datetime(2026, 12, 9, 13, 0, 1)
     events = [
         {
@@ -158,6 +166,7 @@ def test_normalize_filters_unselected_wikis_types_and_canary_events(
 
 
 def test_aggregate_gold_recounts_the_full_affected_minute(spark, process_module):
+    """Refresh one touched group from all Silver rows, including a bot edit."""
     silver = spark.createDataFrame(
         [
             {
@@ -212,6 +221,7 @@ def test_replay_rebuilds_silver_and_gold_repeatably(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
 ):
+    """Rebuild isolated Delta outputs and get the same rows on a second run."""
     monkeypatch.setattr(process_module, "ROOT", tmp_path)
     received_at = datetime(2026, 12, 9, 13, 0, 1)
     first_event = {
