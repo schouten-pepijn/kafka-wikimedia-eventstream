@@ -54,15 +54,17 @@ NAMESPACE_LABELS = {
     13: "Help talk",
     14: "Category",
     15: "Category talk",
-    118: "Draft",
-    119: "Draft talk",
-    828: "Module",
-    829: "Module talk",
+}
+WIKI_NAMESPACE_LABELS = {
+    "enwiki": {118: "Draft", 119: "Draft talk", 828: "Module", 829: "Module talk"},
 }
 
 
+@st.cache_data(ttl=10, show_spinner=False)
 def read_gold() -> pd.DataFrame:
     """Read Gold into pandas, or return an empty frame before the first write.
+
+    The cached snapshot can be up to 10 seconds old.
 
     Raises:
         ValueError: If the table is missing required columns or has invalid
@@ -95,6 +97,12 @@ def read_gold() -> pd.DataFrame:
     gold["namespace_label"] = namespace_ids.map(NAMESPACE_LABELS).fillna(
         namespace_ids.astype("string").radd("Namespace ")
     )
+    for wiki, labels in WIKI_NAMESPACE_LABELS.items():
+        for namespace_id, label in labels.items():
+            gold.loc[
+                (gold["wiki"] == wiki) & (namespace_ids == namespace_id),
+                "namespace_label",
+            ] = label
     gold["namespace_label"] = gold["namespace_label"].fillna("Unknown namespace")
     return gold
 
@@ -325,11 +333,14 @@ def render_dashboard() -> None:
     available_start = gold["minute_utc"].min()
     available_end = gold["minute_utc"].max()
     st.caption(
-        "Namespace labels use standard MediaWiki names where known. "
-        "Other numeric IDs are wiki-specific namespaces. Unknown namespace "
-        "events appear only in All captured pages. "
-        f"Gold data currently spans {available_start:%Y-%m-%d %H:%M} to "
-        f"{available_end:%Y-%m-%d %H:%M} UTC."
+        "Articles are namespace 0; Talk pages are odd-numbered discussion "
+        "namespaces; Other pages are remaining known namespaces. All captured "
+        "pages also includes unknown namespaces. Custom namespace IDs are shown "
+        "numerically unless a wiki-specific name is known. "
+        f"Captured Gold events span {available_start:%Y-%m-%d %H:%M} to "
+        f"{available_end:%Y-%m-%d %H:%M} UTC. This range may contain gaps "
+        "and does not establish complete Wikipedia coverage. Gold refreshes "
+        "at most every 10 seconds."
     )
 
     if selected.empty:
@@ -361,7 +372,13 @@ def render_dashboard() -> None:
         .fillna(0)
         .sort_index()
     )
+    # Fill gaps between observed minutes only. A zero means no captured events,
+    # which can also happen during a source or pipeline interruption.
+    minute_index = pd.date_range(activity.index.min(), activity.index.max(), freq="min")
+    activity = activity.reindex(minute_index, fill_value=0)
+    activity.index.name = "minute_utc"
     st.subheader(f"Changes by minute · {selected_range}")
+    st.caption("Zero means no captured changes; it may include capture gaps. Times are UTC.")
     st.line_chart(activity)
 
     st.subheader(f"Most changed pages · {selected_range}")
