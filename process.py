@@ -353,6 +353,66 @@ def normalize(bronze: DataFrame) -> DataFrame:
     )
 
 
+def normalize_activity(bronze: DataFrame) -> DataFrame:
+    """Return accepted, deduplicated events with their page namespace.
+
+    Args:
+        bronze: Bronze records from one topic, with unique
+            (topic, partition, offset) coordinates.
+
+    Returns:
+        The columns produced by normalize(), plus a nullable integer
+        namespace. Missing or unparseable namespaces remain null.
+
+    This transformation performs no writes. It reuses the existing event
+    filtering and duplicate-selection rules.
+    """
+    # First decide which events to keep using our existing rules.
+    events = normalize(bronze)
+
+    # These coordinates identify the exact Kafka record selected by normalize().
+    coordinates = ["topic", "partition", "offset"]
+
+    # Parse only the extra field neede by the activity explorer.
+    namespaces = bronze.select(
+        *coordinates,
+        F.from_json("raw_json", "namespace INT")
+        .getField("namespace")
+        .alias("namespace"),
+    )
+
+    # Bronze coordinates are unique, so each event matches at most one row.
+    # A left join keeps accepted events even when namespace is unknown.
+    return events.join(
+        namespaces,
+        on=coordinates,
+        how="left",
+    )
+
+
+def summarize_activity(events: DataFrame) -> DataFrame:
+    """Summarize normalized events into one row per wiki, namespace, and title.
+
+    Args:
+        events: Deduplicated events returned by normalize_activity().
+
+    Returns:
+        Page activity counts and the latest event time for each page.
+        Missing namespaces remain null and form their own groups.
+
+    Counts describe only the supplied events. This function performs no writes.
+    """
+    return events.groupBy("wiki", "namespace", "title").agg(
+        F.count("*").alias("changes"),
+        F.sum(F.when(F.col("change_type") == "edit", 1).otherwise(0)).alias("edits"),
+        F.sum(F.when(F.col("change_type") == "new", 1).otherwise(0)).alias(
+            "page_creations"
+        ),
+        F.sum(F.col("is_bot").cast("long")).alias("bot_changes"),
+        F.max("event_time").alias("latest_event_time"),
+    )
+
+
 def write_silver(
     spark: SparkSession,
     events: DataFrame,
