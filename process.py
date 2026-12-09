@@ -297,22 +297,19 @@ def write_silver(
     silver_path: Path,
     *,
     replace: bool = False,
-) -> bool:
-    """Upsert unique events and return whether the input contained any rows."""
+) -> None:
+    """Upsert a nonempty batch, or replace Silver during replay."""
     destination = str(silver_path)
 
     if replace:
         # A replay is a full rebuild from Bronze, so place its Silver snapshot.
         events.write.format("delta").mode("overwrite").save(destination)
-        return True
-
-    if events.isEmpty():
-        return False
+        return
 
     # Create the streaming Silver table on its first nonempty batch.
     if not DeltaTable.isDeltaTable(spark, destination):
         events.write.format("delta").mode("append").save(destination)
-        return True
+        return
 
     # Later streaming batches insert only event IDs Silver has not seen before.
     (
@@ -325,8 +322,6 @@ def write_silver(
         .whenNotMatchedInsertAll()
         .execute()
     )
-
-    return True
 
 
 def aggregate_gold(silver: DataFrame, affected_events: DataFrame) -> DataFrame:
@@ -373,9 +368,6 @@ def write_gold(
     if replace:
         # Replay recalculates every Gold group from the complete Silver snapshot.
         totals.write.format("delta").mode("overwrite").save(destination)
-        return
-
-    if totals.isEmpty():
         return
 
     # Create the streaming Gold table on its first nonempty batch.
@@ -475,10 +467,7 @@ def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
             gold_groups_refreshed = 0
 
             if valid_unique_events > 0:
-                if not write_silver(spark, events, ROOT / "silver"):
-                    raise RuntimeError(
-                        "Silver skipped a batch that contains valid events"
-                    )
+                write_silver(spark, events, ROOT / "silver")
 
                 silver = spark.read.format("delta").load(str(ROOT / "silver"))
                 # Cache Gold totals so counting and writing reuse the Silver scan.
