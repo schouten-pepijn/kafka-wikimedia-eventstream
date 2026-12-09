@@ -5,6 +5,7 @@ import logging
 import os
 from datetime import UTC, datetime
 from pathlib import Path
+from time import perf_counter
 
 from delta import configure_spark_with_delta_pip
 from delta.tables import DeltaTable
@@ -432,14 +433,25 @@ def replay_bronze(spark: SparkSession, name: str) -> None:
 
 def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
     """Write one Kafka batch, then record progress after all writes succeed."""
+    batch_started_at = perf_counter()
     bronze = batch.withColumn("bronze_at", F.current_timestamp()).persist()
+    bronze_count_seconds = 0.0
+    bronze_write_seconds = 0.0
+    normalize_count_seconds = 0.0
+    silver_write_seconds = 0.0
+    gold_aggregation_seconds = 0.0
+    gold_write_seconds = 0.0
+    progress_snapshot_seconds = 0.0
 
     try:
+        phase_started_at = perf_counter()
         bronze_records = bronze.count()
+        bronze_count_seconds = perf_counter() - phase_started_at
         if bronze_records == 0:
             return
 
         # The checkpoint and transaction ID make a retried batch safe to write again.
+        phase_started_at = perf_counter()
         (
             bronze.write.format("delta")
             .mode("append")
@@ -451,6 +463,7 @@ def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
             .option("txnVersion", batch_id)
             .save(str(ROOT / "bronze"))
         )
+        bronze_write_seconds = perf_counter() - phase_started_at
 
         # Simulate a crash after Bronze commits but before Silver and Gold run.
         if os.environ.get("FAIL_AFTER_BRONZE") == "1":
@@ -463,24 +476,33 @@ def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
         spark = bronze.sparkSession
         events = normalize(bronze).persist()
         try:
+            phase_started_at = perf_counter()
             valid_unique_events = events.count()
+            normalize_count_seconds = perf_counter() - phase_started_at
             gold_groups_refreshed = 0
 
             if valid_unique_events > 0:
+                phase_started_at = perf_counter()
                 write_silver(spark, events, ROOT / "silver")
+                silver_write_seconds = perf_counter() - phase_started_at
 
                 silver = spark.read.format("delta").load(str(ROOT / "silver"))
                 # Cache Gold totals so counting and writing reuse the Silver scan.
+                phase_started_at = perf_counter()
                 totals = aggregate_gold(silver, events).persist()
                 try:
                     gold_groups_refreshed = totals.count()
+                    gold_aggregation_seconds = perf_counter() - phase_started_at
                     if gold_groups_refreshed > 0:
+                        phase_started_at = perf_counter()
                         write_gold(spark, totals, ROOT / "gold")
+                        gold_write_seconds = perf_counter() - phase_started_at
                 finally:
                     totals.unpersist()
 
             # Invalid-only batches still advance progress after Bronze succeeds.
             # For valid batches this runs only after Silver and Gold have succeeded.
+            phase_started_at = perf_counter()
             write_progress_snapshot(
                 bronze,
                 events,
@@ -489,20 +511,34 @@ def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
                 valid_unique_events=valid_unique_events,
                 gold_groups_refreshed=gold_groups_refreshed,
             )
+            progress_snapshot_seconds = perf_counter() - phase_started_at
 
-            LOGGER.info(
-                "Processed batch=%s bronze_records=%s valid_unique_events=%s "
-                "gold_groups_refreshed=%s",
-                batch_id,
-                bronze_records,
-                valid_unique_events,
-                gold_groups_refreshed,
-            )
         finally:
             events.unpersist()
 
     finally:
         bronze.unpersist()
+
+    LOGGER.info(
+        "Processed batch=%s bronze_records=%s valid_unique_events=%s "
+        "gold_groups_refreshed=%s bronze_count_seconds=%.3f "
+        "bronze_write_seconds=%.3f normalize_count_seconds=%.3f "
+        "silver_write_seconds=%.3f gold_aggregation_seconds=%.3f "
+        "gold_write_seconds=%.3f progress_snapshot_seconds=%.3f "
+        "foreach_batch_seconds=%.3f",
+        batch_id,
+        bronze_records,
+        valid_unique_events,
+        gold_groups_refreshed,
+        bronze_count_seconds,
+        bronze_write_seconds,
+        normalize_count_seconds,
+        silver_write_seconds,
+        gold_aggregation_seconds,
+        gold_write_seconds,
+        progress_snapshot_seconds,
+        perf_counter() - batch_started_at,
+    )
 
 
 def main() -> None:
