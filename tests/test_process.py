@@ -291,8 +291,7 @@ def test_replay_rebuilds_silver_and_gold_repeatably(
         gold_rows = spark.read.format("delta").load(str(gold_path)).collect()
 
         assert {
-            (row["event_id"], row["title"], row["offset"])
-            for row in silver_rows
+            (row["event_id"], row["title"], row["offset"]) for row in silver_rows
         } == {
             ("demo-a", "Kafka", 10),
             ("demo-b", "Streaming", 13),
@@ -310,3 +309,120 @@ def test_replay_rebuilds_silver_and_gold_repeatably(
             ("enwiki", "Kafka", "edit", 1, 0),
             ("nlwiki", "Streaming", "new", 1, 1),
         }
+
+
+def test_normalize_activity_preserves_namespaces_and_deduplicates(
+    spark,
+    process_module,
+) -> None:
+    """Keep article, talk, and unknown namespaces without counting duplicates."""
+    common = {
+        "wiki": "enwiki",
+        "type": "edit",
+        "bot": False,
+    }
+
+    article = {
+        **common,
+        "meta": {
+            "id": "article-a",
+            "dt": "2026-12-09T13:00:00Z",
+        },
+        "title": "Kafka",
+        "namespace": 0,
+    }
+
+    talk = {
+        **common,
+        "meta": {
+            "id": "talk-a",
+            "dt": "2026-12-09T13:00:01Z",
+        },
+        "title": "Talk:Kafka",
+        "namespace": 1,
+    }
+
+    unknown = {
+        **common,
+        "meta": {
+            "id": "unknown-a",
+            "dt": "2026-12-09T13:00:02Z",
+        },
+        "title": "Missing namespace",
+        # Missing namespace must remain unknown, rather than becoming article 0.
+    }
+
+    bronze = spark.createDataFrame(
+        [
+            {
+                "raw_json": json.dumps(event),
+                "received_at": datetime(2026, 12, 9, 13, 0, 3),
+                "topic": "wikipedia.recentchange.demo",
+                "partition": 0,
+                "offset": offset,
+            }
+            # The final record repeats the first event at a later offset.
+            for offset, event in enumerate([article, talk, unknown, article])
+        ]
+    )
+
+    result = process_module.normalize_activity(bronze)
+    rows = result.collect()
+
+    # Check row count separately so duplicate IDs cannot hide in a dictionary.
+    assert len(rows) == 3
+    assert result.schema["namespace"].dataType.simpleString() == "int"
+
+    actual = {row["event_id"]: (row["namespace"], row["offset"]) for row in rows}
+
+    assert actual == {
+        "article-a": (0, 0),
+        "talk-a": (1, 1),
+        "unknown-a": (None, 2),
+    }
+
+
+def test_summarize_activity_counts_changes_and_preserves_unknown_namespace(
+    spark,
+    process_module,
+) -> None:
+    """Count page activity while keeping wikis and unknown namespaces separate."""
+    earlier = datetime(2026, 12, 9, 13, 0, 0)
+    later = datetime(2026, 12, 9, 13, 1, 0)
+
+    events = spark.createDataFrame(
+        [
+            ("enwiki", 0, "Kafka", "new", False, earlier),
+            ("enwiki", 0, "Kafka", "edit", True, later),
+            ("nlwiki", 0, "Kafka", "edit", False, earlier),
+            ("enwiki", None, "Unknown page", "edit", False, earlier),
+        ],
+        schema=(
+            "wiki STRING, namespace INT, title STRING, "
+            "change_type STRING, is_bot BOOLEAN, event_time TIMESTAMP"
+        ),
+    )
+
+    rows = process_module.summarize_activity(events).collect()
+
+    assert len(rows) == 3
+
+    actual = {
+        (row["wiki"], row["namespace"], row["title"]): (
+            row["changes"],
+            row["edits"],
+            row["page_creations"],
+            row["bot_changes"],
+            row["latest_event_time"],
+        )
+        for row in rows
+    }
+
+    assert actual == {
+        ("enwiki", 0, "Kafka"): (2, 1, 1, 1, later),
+        ("nlwiki", 0, "Kafka"): (1, 1, 0, 0, earlier),
+        ("enwiki", None, "Unknown page"): (1, 1, 0, 0, earlier),
+    }
+
+    # Grouping must preserve the total number of supplied events.
+    assert sum(row["changes"] for row in rows) == 4
