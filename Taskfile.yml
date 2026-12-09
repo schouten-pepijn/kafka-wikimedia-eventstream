@@ -1,0 +1,196 @@
+version: '3'
+
+tasks:
+  default:
+    desc: List the available project tasks
+    cmds:
+      - task --list
+    silent: true
+
+  setup:
+    desc: Install all Python dependency groups from the lockfile
+    cmds:
+      - uv sync --frozen --group producer --group spark --group dashboard --group test
+
+  lock:check:
+    desc: Check that uv.lock matches pyproject.toml
+    cmds:
+      - uv lock --check
+
+  test:
+    desc: Run the producer pytest suite
+    cmds:
+      - uv run --group producer --group test python -m pytest -v
+
+  compose:check:
+    desc: Validate the Compose configuration
+    cmds:
+      - docker compose config --quiet
+
+  kafka:up:
+    desc: Start Kafka and wait until its health check passes
+    cmds:
+      - docker compose up -d --wait kafka
+
+  dev:up:
+    desc: Start the development container for Spark and demo tasks
+    cmds:
+      - docker compose up -d --wait dev
+
+  kafka:status:
+    desc: Show Kafka container status
+    cmds:
+      - docker compose ps kafka
+
+  kafka:logs:
+    desc: Follow the Kafka container logs
+    cmds:
+      - docker compose logs -f --tail=100 kafka
+
+  kafka:topics:
+    desc: List Kafka topics
+    cmds:
+      - docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --list
+
+  topic:create:demo:
+    desc: Create the demo topic if it does not exist
+    cmds:
+      - docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic wikipedia.recentchange.demo --partitions 1 --replication-factor 1 --config retention.ms=259200000 --config retention.bytes=536870912 --config segment.bytes=16777216 --config segment.ms=3600000
+
+  topic:create:live:
+    desc: Create the live topic if it does not exist
+    cmds:
+      - docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic wikipedia.recentchange.live --partitions 1 --replication-factor 1 --config retention.ms=259200000 --config retention.bytes=536870912 --config segment.bytes=16777216 --config segment.ms=3600000
+
+  topic:describe:demo:
+    desc: Show demo topic partitions and retention configuration
+    cmds:
+      - docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --describe --topic wikipedia.recentchange.demo
+
+  topic:describe:live:
+    desc: Show live topic partitions and retention configuration
+    cmds:
+      - docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --describe --topic wikipedia.recentchange.live
+
+  topic:offsets:demo:
+    desc: Show the latest retained demo topic offsets
+    cmds:
+      - docker compose exec kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server kafka:19092 --topic wikipedia.recentchange.demo --time -1
+
+  topic:offsets:live:
+    desc: Show the latest retained live topic offsets
+    cmds:
+      - docker compose exec kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server kafka:19092 --topic wikipedia.recentchange.live --time -1
+
+  kafka:sample:demo:
+    desc: Read up to three demo records without changing Spark progress
+    cmds:
+      - docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server kafka:19092 --topic wikipedia.recentchange.demo --from-beginning --max-messages 3 --property print.key=true --property print.partition=true --property print.offset=true
+
+  progress:demo:
+    desc: Print the latest demo Spark progress snapshot
+    cmds:
+      - python -m json.tool data/demo/progress.json
+
+  progress:live:
+    desc: Print the latest live Spark progress snapshot
+    cmds:
+      - python -m json.tool data/live/progress.json
+
+  producer:live:host:
+    desc: Run the live producer from the host; set WIKI_USER_AGENT first
+    env:
+      LAB_MODE: live
+      BOOTSTRAP_SERVERS: localhost:9092
+    cmds:
+      - uv run --group producer python producer.py
+
+  seed:demo:first:
+    desc: Publish the first deterministic demo fixtures
+    env:
+      LAB_MODE: demo
+    cmds:
+      - docker compose exec -e LAB_MODE=demo dev python seed.py first
+
+  seed:demo:second:
+    desc: Publish duplicate, late, new-page, and invalid demo fixtures
+    env:
+      LAB_MODE: demo
+    cmds:
+      - docker compose exec -e LAB_MODE=demo dev python seed.py second
+
+  seed:demo:crash:
+    desc: Publish the demo recovery fixture; this does not stop Spark
+    env:
+      LAB_MODE: demo
+    cmds:
+      - docker compose exec -e LAB_MODE=demo dev python seed.py crash
+
+  spark:demo:once:
+    desc: Process available demo messages in the Dev Container and exit
+    env:
+      LAB_MODE: demo
+    cmds:
+      - docker compose exec -e LAB_MODE=demo dev python process.py --once
+
+  spark:demo:
+    desc: Run continuous demo Spark processing in the Dev Container
+    env:
+      LAB_MODE: demo
+    cmds:
+      - docker compose exec -e LAB_MODE=demo dev python process.py
+
+  spark:demo:fail-after-bronze:
+    desc: Intentionally fail a demo batch after its Bronze commit
+    cmds:
+      - docker compose exec -e LAB_MODE=demo -e FAIL_AFTER_BRONZE=1 dev python process.py --once
+
+  spark:demo:replay:baseline:
+    desc: Rebuild demo Silver and Gold under replay/baseline in the Dev Container
+    env:
+      LAB_MODE: demo
+    cmds:
+      - docker compose exec -e LAB_MODE=demo dev python process.py --replay baseline
+
+  spark:demo:replay:recovery-check:
+    desc: Rebuild demo Silver and Gold under replay/recovery_check in the Dev Container
+    env:
+      LAB_MODE: demo
+    cmds:
+      - docker compose exec -e LAB_MODE=demo dev python process.py --replay recovery_check
+
+  spark:live:
+    desc: Run continuous live Spark processing in the Dev Container
+    env:
+      LAB_MODE: live
+    cmds:
+      - docker compose exec -e LAB_MODE=live dev python process.py
+
+  dashboard:demo:
+    desc: Build and start the dashboard in demo mode
+    env:
+      LAB_MODE: demo
+    cmds:
+      - docker compose up -d --build --force-recreate dashboard
+
+  dashboard:live:
+    desc: Build and start the dashboard in live mode
+    env:
+      LAB_MODE: live
+    cmds:
+      - docker compose up -d --build --force-recreate dashboard
+
+  dashboard:logs:
+    desc: Follow the dashboard logs
+    cmds:
+      - docker compose logs -f --tail=100 dashboard
+
+  dashboard:stop:
+    desc: Stop the dashboard container
+    cmds:
+      - docker compose stop dashboard
+
+  stack:stop:
+    desc: Stop Compose services while preserving broker and Spark cache volumes
+    cmds:
+      - docker compose stop
