@@ -31,10 +31,12 @@ from config import (
 
 LOGGER = logging.getLogger(__name__)
 
-# Read only the Wikimedia fields used by this lab; other payload fields are ignored.
+# Parse the source fields used by our transformations.
+# Fields absent from the payload remain null.
 PAYLOAD_SCHEMA = (
     "meta STRUCT<id:STRING,dt:STRING,domain:STRING>, "
-    "id LONG, timestamp LONG, wiki STRING, title STRING, type STRING, bot BOOLEAN"
+    "id LONG, timestamp LONG, wiki STRING, title STRING, "
+    "type STRING, bot BOOLEAN, namespace INT"
 )
 
 # Gold has one row for each UTC minute, wiki, page title, and change type.
@@ -279,10 +281,12 @@ def kafka_stream(spark: SparkSession) -> DataFrame:
 def normalize(bronze: DataFrame) -> DataFrame:
     """Turn raw Bronze JSON into one row per accepted Wikipedia event.
 
-    The function parses only the fields described by ``PAYLOAD_SCHEMA``, keeps
-    the configured wikis and change types, rejects missing identity/time/title,
-    and deterministically keeps the lowest partition/offset for duplicate IDs.
-    It returns a DataFrame and does not write a Delta table.
+    Parse the configured source fields, retain the selected wikis and change
+    types, and reject events missing identity, event time, or a usable title.
+    Preserve namespace as a nullable integer; missing values remain unknown.
+
+    For duplicate event IDs, keep the lowest Kafka partition and offset.
+    Return a DataFrame without writing any tables.
     """
     # Malformed JSON becomes a null event, so it can be filtered out below.
     records = bronze.withColumn(
@@ -321,11 +325,13 @@ def normalize(bronze: DataFrame) -> DataFrame:
         & F.col("event.type").isin(*sorted(EDIT_TYPES))
     )
 
-    # Give the parsed fields clear names and retain Kafka coordinates for tracing.
+    # Keep the fields used for analysis and the Kafka coordinates for tracing.
     edits = selected.select(
         event_id.alias("event_id"),
         event_time.alias("event_time"),
         F.col("event.wiki").alias("wiki"),
+        # Namespace 0 identifies articles. Missing values must stay unknown.
+        F.col("event.namespace").alias("namespace"),
         F.col("event.title").alias("title"),
         F.col("event.type").alias("change_type"),
         F.coalesce(F.col("event.bot"), F.lit(False)).alias("is_bot"),
@@ -353,48 +359,11 @@ def normalize(bronze: DataFrame) -> DataFrame:
     )
 
 
-def normalize_activity(bronze: DataFrame) -> DataFrame:
-    """Return accepted, deduplicated events with their page namespace.
-
-    Args:
-        bronze: Bronze records from one topic, with unique
-            (topic, partition, offset) coordinates.
-
-    Returns:
-        The columns produced by normalize(), plus a nullable integer
-        namespace. Missing or unparseable namespaces remain null.
-
-    This transformation performs no writes. It reuses the existing event
-    filtering and duplicate-selection rules.
-    """
-    # First decide which events to keep using our existing rules.
-    events = normalize(bronze)
-
-    # These coordinates identify the exact Kafka record selected by normalize().
-    coordinates = ["topic", "partition", "offset"]
-
-    # Parse only the extra field neede by the activity explorer.
-    namespaces = bronze.select(
-        *coordinates,
-        F.from_json("raw_json", "namespace INT")
-        .getField("namespace")
-        .alias("namespace"),
-    )
-
-    # Bronze coordinates are unique, so each event matches at most one row.
-    # A left join keeps accepted events even when namespace is unknown.
-    return events.join(
-        namespaces,
-        on=coordinates,
-        how="left",
-    )
-
-
 def summarize_activity(events: DataFrame) -> DataFrame:
     """Summarize normalized events into one row per wiki, namespace, and title.
 
     Args:
-        events: Deduplicated events returned by normalize_activity().
+        events: Deduplicated events returned by normalize().
 
     Returns:
         Page activity counts and the latest event time for each page.
