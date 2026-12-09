@@ -40,6 +40,17 @@ CMD ["python", "process.py"]
 # Add producer and test packages to the Spark environment for development.
 FROM spark AS dev
 
+ARG TASK_VERSION=3.53.1
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && curl --fail --silent --show-error --location https://taskfile.dev/install.sh \
+        --output /tmp/install-task.sh \
+    && sh /tmp/install-task.sh -d -b /usr/local/bin "v${TASK_VERSION}" \
+    && task --version \
+    && rm /tmp/install-task.sh \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN uv sync --frozen --no-install-project --no-default-groups \
     --group producer \
     --group spark \
