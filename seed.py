@@ -92,11 +92,12 @@ def main() -> None:
         kind="new",
         rcid=3004,
     )
+    # Keep the recovery fixture distinct from events already in demo Silver.
     crash_edit = make_event(
-        "demo-e",
+        "demo-f",
         anchor,
         "enwiki",
-        "Checkpointing",
+        "Checkpointing recovery",
     )
 
     fixtures: dict[str, list[dict[str, object] | str]] = {

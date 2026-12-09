@@ -15,6 +15,7 @@ from pyspark.sql import functions as F
 from config import (
     BOOTSTRAP,
     EDIT_TYPES,
+    MODE,
     ROOT,
     TOPIC,
     WIKIS,
@@ -459,6 +460,12 @@ def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
             .save(str(ROOT / "bronze"))
         )
 
+        # Simulate a crash after Bronze commits but before Silver and Gold run.
+        if os.environ.get("FAIL_AFTER_BRONZE") == "1":
+            raise RuntimeError(
+                f"Injected failure after Bronze commit for batch {batch_id}"
+            )
+
         # Normalize this batch and cache it because the count and table writes
         # use the same Spark transformation.
         spark = bronze.sparkSession
@@ -526,6 +533,10 @@ def main() -> None:
     )
 
     args = parser.parse_args()
+
+    # Keep the test-only failure switch away from live data.
+    if os.environ.get("FAIL_AFTER_BRONZE") == "1" and MODE != "demo":
+        parser.error("FAIL_AFTER_BRONZE can only be used with LAB_MODE=demo")
 
     if args.replay is not None and (
         not args.replay
