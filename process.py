@@ -39,8 +39,8 @@ PAYLOAD_SCHEMA = (
     "type STRING, bot BOOLEAN, namespace INT"
 )
 
-# Gold has one row for each UTC minute, wiki, page title, and change type.
-GOLD_KEYS = ["minute_utc", "wiki", "title", "change_type"]
+# Gold has one row for each UTC minute, wiki, namespace, title, and change type.
+GOLD_KEYS = ["minute_utc", "wiki", "namespace", "title", "change_type"]
 
 # The connector's Spark and Scala versions must match the installed PySpark build.
 KAFKA_PACKAGE = "org.apache.spark:spark-sql-kafka-0-10_2.13:4.0.1"
@@ -437,10 +437,10 @@ def aggregate_gold(silver: DataFrame, affected_events: DataFrame) -> DataFrame:
     Returns:
         One row per affected Gold key, with total changes and bot changes.
 
-    ``affected_events`` identifies which minute/wiki/title/type groups to
-    refresh. Counts are then calculated from all matching Silver rows, not just
-    the new batch. This absolute recount makes retries safe and includes late
-    events in their original event-time minute.
+    ``affected_events`` identifies which minute/wiki/namespace/title/type
+    groups to refresh. Counts are calculated from all matching Silver rows,
+    not just the new batch. This absolute recount makes retries safe and
+    includes late events in their original event-time minute.
     """
     # Spark's session timezone is UTC, so these minute buckets are UTC.
     silver_by_minute = silver.withColumn(
@@ -458,10 +458,15 @@ def aggregate_gold(silver: DataFrame, affected_events: DataFrame) -> DataFrame:
         .distinct()
     )
 
-    # Recount all Silver events in each affected group, including late arrivals.
-    affected_silver = silver_by_minute.join(
-        affected_keys,
-        on=GOLD_KEYS,
+    # A null namespace means unknown. Null-safe equality lets unknown groups
+    # match themselves; ordinary equality would silently exclude those events.
+    # The semi join keeps each Silver event once, even with repeated affected keys.
+    affected_silver = silver_by_minute.alias("silver").join(
+        affected_keys.alias("affected"),
+        on=[
+            F.col(f"silver.{key}").eqNullSafe(F.col(f"affected.{key}"))
+            for key in GOLD_KEYS
+        ],
         how="left_semi",
     )
 
@@ -486,9 +491,10 @@ def write_gold(
         gold_path: Destination for the streaming or named replay table.
         replace: Overwrite the complete destination for a full replay.
 
-    Streaming mode merges totals using all four columns in ``GOLD_KEYS`` and
-    replaces matching counts with the new absolute totals. Replay mode replaces
-    the entire isolated Gold table because it recomputes from all Bronze rows.
+    Streaming mode merges totals using every column in ``GOLD_KEYS``, matching
+    unknown namespaces with null-safe equality. Matching counts are replaced
+    with the new absolute totals. Replay mode replaces the entire isolated
+    Gold table because it recomputes from all Bronze rows.
     This function writes Delta data and returns no DataFrame.
     """
     destination = str(gold_path)
@@ -503,7 +509,9 @@ def write_gold(
         totals.write.format("delta").mode("append").save(destination)
         return
 
-    condition = " AND ".join(f"target.{key} = incoming.{key}" for key in GOLD_KEYS)
+    # Spark SQL's <=> matches two null values. This makes retries update an
+    # existing unknown-namespace group instead of inserting a duplicate row.
+    condition = " AND ".join(f"target.{key} <=> incoming.{key}" for key in GOLD_KEYS)
 
     (
         DeltaTable.forPath(spark, destination)
