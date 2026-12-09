@@ -173,6 +173,7 @@ Local event data, cursor files, checkpoints, Delta tables, and local implementat
 | `seed.py` | Deterministic demo fixture publisher, including a `crash` fixture option |
 | `process.py` | Kafka-to-Bronze/Silver/Gold Spark Structured Streaming job; supports continuous mode and `--once` |
 | `tests/test_producer.py` | pytest checks for retry rules, SSE event handling, and cursor recovery behavior |
+| `tests/test_process.py` | Local Spark tests for normalization, Gold aggregation, and repeatable Bronze replay |
 | `pyproject.toml`, `uv.lock` | Python constraints, dependency groups, and locked dependencies |
 | `dashboard.py` | Read-only Gold activity, Spark freshness, and approximate Kafka backlog dashboard |
 | `Dockerfile` | Producer, Spark, Dev Container, and dashboard build targets |
@@ -210,9 +211,8 @@ Local event data, cursor files, checkpoints, Delta tables, and local implementat
 
 These are recorded results from user-run commands in the local development environment. The full checks were not rerun as part of writing this outline.
 
-### Not implemented or not yet demonstrated
+### Optional extensions and operating limits
 
-- Automated Spark transformation/integration tests. Replay equality and failure recovery have been checked manually for recorded demo snapshots, not by an automated Spark test suite. Recommended before expanding the pipeline and required by the full written Definition of Done; the current manual evidence is adequate for the bounded POC.
 - A live dashboard pause/catch-up showcase: stop Spark while Kafka and the producer continue, then restart Spark and observe retained-offset catch-up. The demo-only failpoint already verifies checkpoint-preserving recovery, so this is an optional operational demonstration.
 - Multi-partition progress-offset behavior. The current POC uses a one-partition topic; test untouched-partition offset preservation only if expanding that scope.
 - The producer and Spark run as foreground processes; Task shortcuts do not supervise or restart them. This is acceptable for the local POC workflow.
@@ -227,10 +227,10 @@ The following observations have been recorded during incremental development:
 | Kafka console round trip | A console message and a Python-produced message were read back with expected keys, payloads, partition, and offset. | Does not establish app image builds. |
 | Live producer | A bounded Wikimedia capture published a RecentChange event. After restart the producer logged `resuming=True` and received HTTP 200. | Bounded restart demonstration, not a long outage or source-gap reconciliation test. |
 | Dev Container | Python/uv versions, PySpark and Delta imports, Java runtime, and Kafka metadata were checked in Zed. | Does not establish a clean rebuild on another computer. |
-| Producer tests | 26 pytest cases passed for retry classification, `Retry-After`, selected/skipped SSE events, and simulated cursor resume. | No full live-network retry test; no automated Spark pipeline suite. |
+| Pytest suite | The user reports the full suite is green in the Dev Container: 31 tests across producer and Spark processing. The producer tests cover retry classification, `Retry-After`, selected/skipped SSE events, and simulated cursor resume. The Spark tests cover duplicate/malformed events, fallback IDs/timestamps, wiki/type/canary filters, affected-minute Gold counts, and repeatable replay into temporary Delta tables. | The reported test output was not included in this turn; no live-network retry test is included. |
 | Demo fixture | `first` produced two records; `second` produced four, including duplicate, late, new-page, and malformed-JSON examples. `crash` published `demo-f` at offset 10 for the recovery exercise. | Deterministic fixtures exercise the current single-partition demo path. |
 | Spark/Delta demo | Bronze 8, Silver 5, Gold 4 groups, totals 5 changes and 1 bot change. | Local demo evidence for the captured snapshot. |
-| Bronze replay | `baseline` replay ran twice with Bronze 8, Silver 5, Gold 4; two-sided comparisons found zero differences for streaming versus replay Silver and Gold after each run. | Validated for the captured demo snapshot; no automated replay regression test yet. |
+| Bronze replay | `baseline` replay ran twice with Bronze 8, Silver 5, Gold 4; two-sided comparisons found zero differences for streaming versus replay Silver and Gold after each run. The automated fixture replay test checks expected Silver/Gold rows and repeated-run output; it is included in the user-reported green 31-test suite. | Manual comparison covers the captured demo snapshot; the automated check covers a small synthetic fixture. |
 | Spark progress snapshot | A valid batch wrote offset 9, one Bronze record, one valid event, and one refreshed Gold group. A malformed-only batch advanced next offset to 10, reported zero valid events/Gold groups, and preserved the latest source event time. A post-Bronze injected failure left the progress marker unchanged; retry with the same checkpoint advanced next offset to 11. | Confirmed for the current single-partition demo. Progress behavior for untouched partitions in a multi-partition topic remains unverified. |
 | Dashboard in Compose | The user opened `http://localhost:8501`, confirmed live top-page rows, and observed ongoing updates. In the latest timestamped 500-second interval, Kafka advanced 992 offsets and Spark advanced 1,430; approximate backlog fell from 851 to 413 and newest-event age from about 7m19s to 3m14s. | Live data reached Gold and the dashboard. The sample shows net catch-up; sustained performance remains unmeasured. The dashboard backlog is an estimate based on retained Kafka offsets. |
 | Late-event correction | The affected `enwiki / Kafka / edit` group changed from one to two events in the original 21:19 UTC minute. | Demonstrated with local fixtures, not a long-running production feed. |
