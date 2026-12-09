@@ -4,11 +4,38 @@ A local learning project for collecting Wikipedia Recent Changes with Python, pu
 
 ## Current state
 
-The repository includes Kafka, the Wikimedia producer, deterministic demo fixtures, checkpointed Bronze, Silver, and Gold processing, a Bronze replay command, atomic Spark progress snapshots, and a Streamlit dashboard available through Docker Compose at `http://localhost:8501`. The dashboard refreshes its view every 5 seconds and reads committed Gold data, Spark progress, and Kafka offset watermarks. A live-mode producer/Spark/dashboard flow has been observed with populated top-page results; stable catch-up to current events and controlled restart recovery remain to be demonstrated.
+The repository includes Kafka, the Wikimedia producer, deterministic demo fixtures, checkpointed Bronze, Silver, and Gold processing, a Bronze replay command, atomic Spark progress snapshots, and a Streamlit dashboard available through Docker Compose at `http://localhost:8501`. The dashboard refreshes its view every 5 seconds and reads committed Gold data, Spark progress, and Kafka offset watermarks. A live-mode producer/Spark/dashboard flow has been observed with populated top-page results. Demo-mode checkpoint-preserving recovery has been verified; stable live catch-up remains under investigation.
 
 See [PROJECT_OUTLINE.md](PROJECT_OUTLINE.md) for the architecture, data model, current implementation status, validation evidence, and remaining milestones.
 
 The implementation plan is kept in the intentionally Git-ignored `notes/` folder for local development.
+
+## Use the Task shortcuts
+
+The repository includes a `Taskfile.yml` with shortcuts for setup, tests, Kafka, demo fixtures, Spark processing, replay, dashboard, and progress inspection. Task 3.53.1 is installed on the Windows host and in the Dev Container image. See the [Task installation guide](https://taskfile.dev/docs/installation) if setting up another machine.
+
+Run Task commands from **host PowerShell** in the project root. Several tasks use `docker compose` to run Spark or demo commands inside the `dev` service; the Dev Container has no Docker CLI. The live producer task also runs on the host and prompts for your Wikimedia contact to construct `WIKI_USER_AGENT` for that run.
+
+```powershell
+task --list
+task kafka:up
+task topic:create:live
+task dev:up
+```
+
+Use separate host PowerShell terminals for the foreground live processes:
+
+```powershell
+task producer:live:host
+```
+
+```powershell
+task spark:live
+```
+
+The producer task prompts for a real email address or project page. It does not save that contact in the Taskfile. Start the dashboard in live mode with `task dashboard:live`. Stop foreground processes with `Ctrl+C`; `task stack:stop` stops Compose services without deleting volumes.
+
+For a demo, run `task seed:demo:first` and then `task spark:demo:once`. Other useful shortcuts include `task seed:demo:second`, `task spark:demo:once`, `task spark:demo:replay:recovery-check`, `task topic:offsets:live`, `task progress:live`, and `task test`.
 
 ## Set up the Python development environment
 
@@ -22,7 +49,7 @@ In VS Code, select `.venv\Scripts\python.exe` as the Python interpreter. This re
 
 ## Start Kafka
 
-Requirements: Docker Desktop with Compose, Python 3.13, and [uv](https://docs.astral.sh/uv/).
+Requirements: Docker Desktop with Compose, Python 3.13, [uv](https://docs.astral.sh/uv/), and [Task 3.53.1](https://taskfile.dev/docs/installation).
 
 From the project directory, start Kafka and wait for its health check:
 
@@ -45,13 +72,10 @@ Install the producer dependency group:
 uv sync --group producer
 ```
 
-Set a descriptive Wikimedia user agent with your own contact address, then run the producer:
+The Task shortcut prompts for contact details and starts the producer:
 
 ```powershell
-$env:LAB_MODE = "live"
-$env:BOOTSTRAP_SERVERS = "localhost:9092"
-$env:WIKI_USER_AGENT = "WikipediaKafkaLab/0.1 (contact: your-email@example.com)"
-uv run --group producer python producer.py
+task producer:live:host
 ```
 
 The producer writes selected `enwiki` and `nlwiki` edits to `wikipedia.recentchange.live`. Press `Ctrl+C` to stop it. Its resume cursor and local data stay under the ignored `data/` directory.

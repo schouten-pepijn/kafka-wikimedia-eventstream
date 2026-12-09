@@ -1,6 +1,6 @@
 # Wikipedia Kafka Streaming Lab — Project Outline
 
-- **Status date:** 2026-12-08
+- **Status date:** 2026-12-09
 - **Project type:** Local, hands-on data engineering learning project
 - **Cloud cost target:** €0. Docker, Python packages, Spark connector artifacts, and the optional live Wikimedia feed require internet access.
 
@@ -14,7 +14,7 @@ The pipeline uses a Python producer to read Wikimedia EventStreams and publish s
 2. **Silver** parses valid events, applies the lab's filters, and keeps one canonical row per event ID.
 3. **Gold** stores event counts by UTC minute, wiki, page title, and change type.
 
-The Bronze-to-Gold stream, isolated replay, and a read-only Streamlit dashboard are implemented. The dashboard refreshes its view every five seconds and reads committed Gold data, Spark progress, and Kafka offset watermarks. A live-mode producer-to-dashboard flow has been observed, including Spark batches and populated top-page results. Spark was still catching up when last checked; stable freshness and controlled restart recovery remain to be demonstrated.
+The Bronze-to-Gold stream, isolated replay, and a read-only Streamlit dashboard are implemented. The dashboard refreshes its view every five seconds and reads committed Gold data, Spark progress, and Kafka offset watermarks. A live-mode producer-to-dashboard flow has been observed, including Spark batches and populated top-page results. Checkpoint-preserving recovery has been demonstrated in demo mode. Live Spark was still behind Kafka when last measured, so stable freshness and catch-up remain to be demonstrated.
 
 ## 2. Learning objectives
 
@@ -42,6 +42,7 @@ The lab is designed to make these concepts concrete:
 - A separate Bronze replay workflow, which is implemented and validated for the recorded demo snapshot.
 - A read-only Streamlit dashboard for activity and pipeline health, available as a Docker Compose service.
 - A Dev Container that provides a consistent Linux-based Python/Spark development environment.
+- A Taskfile with repeatable shortcuts for host and Compose-managed development workflows.
 
 ### Not included
 
@@ -84,9 +85,10 @@ The demo and live modes use separate Kafka topics and local data roots. The stre
 | Storage | Delta Lake 4.0.0 on local disk | Bronze, Silver, and Gold tables |
 | Dashboard | Streamlit, pandas, and `deltalake` | Read Gold and display Kafka/pipeline health; refresh view every 5 seconds |
 | Local runtime | Docker Compose and Dev Containers | Run Kafka and develop in a consistent environment |
+| Task runner | Task 3.53.1 and `Taskfile.yml` | Repeatable shortcuts for setup, Kafka, demo, Spark, dashboard, and progress tasks |
 | Tests | pytest | Producer retry, event-handling, and cursor behavior |
 
-Dependency groups keep producer, Spark, dashboard, and test packages separate. The dashboard application and Docker target are implemented, and Compose starts the dashboard with a read-only mount of the shared local data folder.
+Dependency groups keep producer, Spark, dashboard, and test packages separate. The dashboard application and Docker target are implemented, and Compose starts the dashboard with a read-only mount of the shared local data folder. The Dev Container image installs Task 3.53.1. Run Task shortcuts from host PowerShell because the Compose-backed Spark, fixture, Kafka, and dashboard tasks invoke Docker Compose; the live producer task prompts for a contact and launches the host producer.
 
 ## 6. Event and table contracts
 
@@ -174,7 +176,8 @@ Local event data, cursor files, checkpoints, Delta tables, and local implementat
 | `pyproject.toml`, `uv.lock` | Python constraints, dependency groups, and locked dependencies |
 | `dashboard.py` | Read-only Gold activity, Spark freshness, and approximate Kafka backlog dashboard |
 | `Dockerfile` | Producer, Spark, Dev Container, and dashboard build targets |
-| `compose.yaml` | Kafka, development, and dashboard services. Producer and Spark remain manually run from host/dev terminals. |
+| `compose.yaml` | Kafka, development, and dashboard services. Task shortcuts run the producer on the host and Spark/fixtures through the Compose `dev` service. |
+| `Taskfile.yml` | Repeatable one-line setup, test, Kafka, demo, Spark, replay, dashboard, and progress commands |
 | `.devcontainer/devcontainer.json` | Dev Container configuration; confirmed working with Zed |
 | `README.md` | Short introduction and current Windows/PowerShell setup instructions |
 | `notes/Wikipedia_Kafka_Streaming_Lab.md` | Detailed local implementation guide; intentionally ignored by Git |
@@ -186,7 +189,8 @@ Local event data, cursor files, checkpoints, Delta tables, and local implementat
 
 - Python 3.13, uv dependency groups, and a lockfile.
 - Single-node Kafka in Docker Compose, with distinct host and container listeners, a persistent volume, and a health check.
-- A Zed Dev Container with Python 3.13, uv, Java 17, PySpark, Delta, and access to Kafka at `kafka:19092`.
+- A Zed Dev Container with Python 3.13, uv, Java 17, PySpark, Delta, Task 3.53.1, and access to Kafka at `kafka:19092`.
+- Task shortcuts for host PowerShell and Compose-managed commands. `task producer:live:host` prompts for contact information and runs the live producer; `task spark:live` runs Spark through Compose in the `dev` service. Run these tasks from the host, where Docker Compose is available.
 - Live producer publishing, producer-side filtering, retry classification, cursor persistence, and a bounded live restart/resume demonstration.
 - Deterministic `first` and `second` demo fixtures, including a repeated event, a late event, an event without `meta.id`, and invalid JSON.
 - Checkpointed Spark ingestion to Bronze, Silver normalization/deduplication, and Gold aggregation/upserts.
@@ -200,17 +204,17 @@ Local event data, cursor files, checkpoints, Delta tables, and local implementat
 - A late-event check that updated the affected Gold bucket in its original UTC minute.
 - Repeated Silver and Gold writes that preserved the same final counts.
 - `dashboard.py` reads the Gold Delta table, `progress.json`, and Kafka retained offset bounds. It shows a 24-hour activity chart, a top-pages table, freshness metrics, approximate retained backlog, and offsets below Kafka's low watermark. The page fragment refreshes every 5 seconds.
-- The dashboard Docker image was built and run through Compose, and the user opened it at `http://localhost:8501`. In demo mode it showed batch 4, last batch age around 1 hour, newest event age around 18 hours, backlog 0, and offsets passed by retention 0. In live mode, the user confirmed that the dashboard worked and showed populated top-page rows, including `Spencer Frankl` (30 changes) and `User:Zunkir/sandbox` (28). This confirms live data reached Gold and the dashboard. At a later check, batch processing continued while backlog fluctuated around 555 and newest event age was around 22 hours, so catch-up to current source events has not yet been confirmed.
+- The demo-only `FAIL_AFTER_BRONZE=1` recovery exercise passed: batch 5 failed after Bronze committed while progress stayed at next offset 10/batch 4; retry with the same checkpoint advanced to next offset 11/batch 5. The `demo-f` event appeared once in Bronze, Silver, and Gold. A fresh Bronze replay matched streaming Silver and Gold with zero differences.
+- The dashboard Docker image was built and run through Compose, and the user opened it at `http://localhost:8501`. The user confirmed live top-page rows and ongoing refresh. Spark was still behind Kafka in the latest measured interval: Kafka advanced 10,846 offsets and Spark advanced 6,152 over 374 seconds, so approximate backlog grew by 4,694 (about 12.5 offsets per second). Stable live catch-up has not been demonstrated.
 
 These are recorded results from user-run commands in the local development environment. The full checks were not rerun as part of writing this outline.
 
 ### Not implemented or not yet demonstrated
 
-- A controlled failure after the Bronze commit followed by a checkpoint-preserving restart. The `seed.py crash` fixture exists; the full crash/recovery exercise remains to be demonstrated.
-- Progress-offset behavior with multiple Kafka partitions and the progress snapshot behavior when a Delta write fails. The current runtime evidence covers the single-partition demo and successful writes.
-- Compose services for the producer and Spark are not configured. The producer currently runs on the host and Spark runs from the Dev Container; the dashboard is a Compose service.
+- Progress-offset behavior with multiple Kafka partitions remains unverified. Failure/retry recovery is verified for the current single-partition demo only.
+- The producer and Spark are launched as foreground processes, not managed Compose services. Task shortcuts wrap these workflows but do not supervise or restart them.
 - A complete live showcase with a deliberately stopped Spark consumer, observed Kafka backlog growth, and catch-up after restart.
-- Automated Spark transformation/integration tests. Replay equality has been checked manually for the recorded baseline snapshot, not by an automated test suite.
+- Automated Spark transformation/integration tests. Replay equality and recovery have been checked manually for recorded demo snapshots, not by an automated test suite.
 
 ## 11. Recorded validation evidence
 
@@ -223,12 +227,14 @@ The following observations have been recorded during incremental development:
 | Live producer | A bounded Wikimedia capture published a RecentChange event. After restart the producer logged `resuming=True` and received HTTP 200. | Bounded restart demonstration, not a long outage or source-gap reconciliation test. |
 | Dev Container | Python/uv versions, PySpark and Delta imports, Java runtime, and Kafka metadata were checked in Zed. | Does not establish a clean rebuild on another computer. |
 | Producer tests | 26 pytest cases passed for retry classification, `Retry-After`, selected/skipped SSE events, and simulated cursor resume. | No full live-network retry test; no automated Spark pipeline suite. |
-| Demo fixture | `first` produced two records; `second` produced four, including duplicate, late, new-page, and malformed-JSON examples. | The `crash` fixture has not yet been used for a recovery acceptance run. |
+| Demo fixture | `first` produced two records; `second` produced four, including duplicate, late, new-page, and malformed-JSON examples. `crash` published `demo-f` at offset 10 for the recovery exercise. | Deterministic fixtures exercise the current single-partition demo path. |
 | Spark/Delta demo | Bronze 8, Silver 5, Gold 4 groups, totals 5 changes and 1 bot change. | Local demo evidence for the captured snapshot. |
 | Bronze replay | `baseline` replay ran twice with Bronze 8, Silver 5, Gold 4; two-sided comparisons found zero differences for streaming versus replay Silver and Gold after each run. | Validated for the captured demo snapshot; no automated replay regression test yet. |
-| Spark progress snapshot | A valid batch wrote offset 9, one Bronze record, one valid event, and one refreshed Gold group. A following malformed-only batch advanced next offset to 10, reported zero valid events/Gold groups, and preserved the latest source event time. | Confirmed in the Dev Container for the current single-partition demo; multi-partition and failed-write behavior remain unverified. |
-| Dashboard in Compose | The user opened `http://localhost:8501` in demo mode and later switched the dashboard and development service to live mode. Producer logs showed HTTP 200 and `resuming=True`; Spark processed multiple live batches, including batches of 541, 942, 269, and 604 Bronze records. The user then confirmed the live dashboard showed top-page rows, including `Spencer Frankl` with 30 changes and `User:Zunkir/sandbox` with 28. | Confirms live records reached Spark/Gold and appeared in the dashboard. The last reported backlog was about 555 and newest event age about 22 hours; the stream had not yet been shown caught up to current events. |
+| Spark progress snapshot | A valid batch wrote offset 9, one Bronze record, one valid event, and one refreshed Gold group. A malformed-only batch advanced next offset to 10, reported zero valid events/Gold groups, and preserved the latest source event time. A post-Bronze injected failure left the progress marker unchanged; retry with the same checkpoint advanced next offset to 11. | Confirmed for the current single-partition demo. Progress behavior for untouched partitions in a multi-partition topic remains unverified. |
+| Dashboard in Compose | The user opened `http://localhost:8501`, confirmed live top-page rows, and observed ongoing updates. In a timestamped 374-second interval, Kafka advanced 10,846 offsets while Spark advanced 6,152; approximate backlog grew by 4,694. | Live data reached Gold and the dashboard. Spark did not catch up during the measured interval; the dashboard backlog is an estimate based on retained Kafka offsets. |
 | Late-event correction | The affected `enwiki / Kafka / edit` group changed from one to two events in the original 21:19 UTC minute. | Demonstrated with local fixtures, not a long-running production feed. |
+| Checkpoint-preserving recovery | Injected failure in batch 5 left progress at next offset 10/batch 4. Retrying advanced to offset 11/batch 5; `demo-f` appeared once in Bronze/Silver and its Gold group showed one change. Replay comparisons reported zero Silver and Gold differences. | Verified for the demo topic's single partition; not automated as a Spark test. |
+| Task shortcuts | Task 3.53.1 is installed on the host and in the Dev Container image. The live producer task prompts for contact information and uses it to form the Wikimedia user-agent for that run. | Run Compose-backed tasks from host PowerShell because the Dev Container has no Docker CLI. |
 
 ## 12. Remaining implementation plan
 
@@ -238,7 +244,7 @@ The following observations have been recorded during incremental development:
 
 ### Completed milestone — Spark progress snapshot
 
-`process.py` writes the atomic snapshot after Bronze and any applicable Silver/Gold writes. In the Dev Container, a valid batch processed one record and advanced the next offset to 9. A malformed-only batch then processed one Bronze record, advanced the next offset to 10, recorded zero valid events and Gold groups, and preserved the latest valid source event time. The evidence covers the current single-partition demo; failed-write and multi-partition cases remain open.
+`process.py` writes the atomic snapshot after Bronze and any applicable Silver/Gold writes. In the Dev Container, a valid batch processed one record and advanced the next offset to 9. A malformed-only batch then processed one Bronze record, advanced the next offset to 10, recorded zero valid events and Gold groups, and preserved the latest valid source event time. A later injected post-Bronze failure left progress unchanged; retry with the original checkpoint completed the batch and advanced the offset to 11. Multi-partition behavior remains open.
 
 **Remaining checks:**
 
@@ -252,30 +258,22 @@ The following observations have been recorded during incremental development:
 **Verified:**
 
 - Dashboard image starts under Compose and the app opens in a browser.
-- The page displayed Spark and event freshness, Kafka backlog/retention metrics, and the Gold activity chart for the existing demo snapshot.
-- The top-pages table is implemented; its rendered row values were not included in the user's copied output and should be visually checked during the next run.
+- The page displayed Spark and event freshness, Kafka backlog/retention metrics, and the Gold activity chart for the demo snapshot.
+- The user confirmed live-mode top-page rows and observed dashboard updates while Spark processed live data.
 - The dashboard's Kafka query uses a separate temporary client and does not subscribe or commit offsets.
 
 **Still to demonstrate:**
 
-- New producer events flow through Spark into Gold and appear on the dashboard while the services are running.
-- The page-ranking rows are visible and correct for the current Gold snapshot.
 - Backlog grows while Spark is stopped and falls after checkpoint-based catch-up.
+- Spark catches up to recent source events under sustained live load; the latest measured interval showed backlog growth.
 
-### Next validation — Confirm live catch-up
+### Next validation — Measure live catch-up and recovery
 
-The producer, continuous Spark query, live-mode dashboard, and populated top-pages table have now been observed together. Keep the stream running and compare backlog and newest-event age over time until Spark is caught up to current events. The last reported backlog was about 555 and the newest processed event was about 22 hours old, while the backlog fluctuated. Compose runs Kafka and the dashboard; the producer and Spark are still launched separately. Expected update latency is bounded by Spark's 15-second micro-batch trigger, processing time, and the dashboard's 5-second refresh; this is near-real-time behavior, not a hard real-time guarantee.
+The producer, continuous Spark query, live-mode dashboard, and populated top-pages table have been observed together. In the latest timestamped 374-second interval, Kafka advanced 10,846 offsets and Spark advanced 6,152, so the approximate backlog grew by 4,694. Continue measuring same-window Kafka and Spark offsets, batch durations, backlog, and newest-event age after each optimization. Compose runs Kafka and the dashboard; Task shortcuts launch the producer on the host and Spark through the Compose `dev` service. Expected update latency is bounded by Spark's 15-second micro-batch trigger, processing time, and the dashboard's 5-second refresh; this is near-real-time behavior, not a hard real-time guarantee.
 
-### Milestone 2 — Deterministic recovery demonstration
+### Completed milestone — Deterministic recovery demonstration
 
-Run the demo on isolated or resettable state. Publish fixtures, process them, inject a failure after Bronze commits, then restart Spark with its existing checkpoint and verify convergence. Run the named Bronze replay and compare its output with the streaming tables.
-
-**Acceptance criteria:**
-
-- The crash case does not create duplicate Silver event IDs or inflate Gold counts after recovery.
-- Bronze preserves each Kafka delivery that was actually published.
-- Replay and streaming outputs agree on event IDs, Gold keys, and totals.
-- Results and exact commands are recorded without relying on expected counts alone.
+The demo-only failpoint was exercised with `seed.py crash`. A failure after the Bronze write left the progress marker unchanged; restarting without the failpoint and with the same checkpoint completed the batch. Bronze and Silver each contained the `demo-f` event once, Gold contained its one-change group, and a fresh Bronze replay matched streaming Silver and Gold in both directions. This is verified for the current single-partition demo and remains a manual runtime check rather than an automated Spark regression test.
 
 ### Milestone 3 — End-to-end live showcase
 
