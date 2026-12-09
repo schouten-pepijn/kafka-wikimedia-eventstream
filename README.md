@@ -4,7 +4,7 @@ A local learning project for collecting Wikipedia Recent Changes with Python, pu
 
 ## Current state
 
-The repository includes Kafka, the Wikimedia producer, deterministic demo fixtures, checkpointed Bronze, Silver, and Gold processing, a Bronze replay command, atomic Spark progress snapshots, and a Streamlit dashboard available through Docker Compose at `http://localhost:8501`. The dashboard refreshes its view every 5 seconds and reads committed Gold data, Spark progress, and Kafka offset watermarks. A live-mode producer/Spark/dashboard flow has been observed with populated top-page results. Demo-mode checkpoint-preserving recovery has been verified; stable live catch-up remains under investigation.
+The repository includes Kafka, the Wikimedia producer, deterministic demo fixtures, checkpointed Bronze, Silver, and Gold processing, a Bronze replay command, atomic Spark progress snapshots, and a Streamlit dashboard available through Docker Compose at `http://localhost:8501`. The dashboard refreshes its view every 5 seconds and reads committed Gold data, Spark progress, and Kafka offset watermarks. A live-mode producer/Spark/dashboard flow has been observed with populated top-page results. Demo-mode checkpoint-preserving recovery has been verified. A recent live sample showed backlog and event age decreasing; sustained live performance is not guaranteed.
 
 See [PROJECT_OUTLINE.md](PROJECT_OUTLINE.md) for the architecture, data model, current implementation status, validation evidence, and remaining milestones.
 
@@ -36,6 +36,18 @@ task spark:live
 The producer task prompts for a real email address or project page. It does not save that contact in the Taskfile. Start the dashboard in live mode with `task dashboard:live`. Stop foreground processes with `Ctrl+C`; `task stack:stop` stops Compose services without deleting volumes.
 
 For a demo, run `task seed:demo:first` and then `task spark:demo:once`. Other useful shortcuts include `task seed:demo:second`, `task spark:demo:once`, `task spark:demo:replay:recovery-check`, `task topic:offsets:live`, `task progress:live`, and `task test`.
+
+## Run the tests
+
+`task test` runs the producer tests. The Spark transformation and replay tests use local Spark and temporary Delta tables; run them from a terminal in the Dev Container, which has Java, Spark, Delta, and pytest installed:
+
+```bash
+python -m pytest -v tests/test_process.py
+```
+
+These tests use synthetic records and do not connect to Kafka or Wikimedia. They cover event parsing and deduplication, Gold counts for an affected minute, and repeatable replay output. The first Spark run may take longer while the local JVM starts.
+
+The full pytest suite has been reported green in the Dev Container: 31 tests across producer and Spark processing.
 
 ## Set up the Python development environment
 
