@@ -311,7 +311,7 @@ def test_replay_rebuilds_silver_and_gold_repeatably(
         }
 
 
-def test_normalize_activity_preserves_namespaces_and_deduplicates(
+def test_normalize_preserves_namespaces_and_deduplicates(
     spark,
     process_module,
 ) -> None:
@@ -366,7 +366,7 @@ def test_normalize_activity_preserves_namespaces_and_deduplicates(
         ]
     )
 
-    result = process_module.normalize_activity(bronze)
+    result = process_module.normalize(bronze)
     rows = result.collect()
 
     # Check row count separately so duplicate IDs cannot hide in a dictionary.
