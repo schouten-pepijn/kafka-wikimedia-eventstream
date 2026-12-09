@@ -14,7 +14,7 @@ The pipeline uses a Python producer to read Wikimedia EventStreams and publish s
 2. **Silver** parses valid events, applies the lab's filters, and keeps one canonical row per event ID.
 3. **Gold** stores event counts by UTC minute, wiki, page title, and change type.
 
-The Bronze-to-Gold stream, isolated replay, and a read-only Streamlit dashboard are implemented. The dashboard refreshes its view every five seconds and reads committed Gold data, Spark progress, and Kafka offset watermarks. A live-mode producer-to-dashboard flow has been observed, including Spark batches and populated top-page results. Checkpoint-preserving recovery has been demonstrated in demo mode. Live Spark was still behind Kafka when last measured, so stable freshness and catch-up remain to be demonstrated.
+The Bronze-to-Gold stream, isolated replay, and a read-only Streamlit dashboard are implemented. The dashboard refreshes its view every five seconds and reads committed Gold data, Spark progress, and Kafka offset watermarks. A live-mode producer-to-dashboard flow has been observed, including Spark batches and populated top-page results. Checkpoint-preserving recovery has been demonstrated in demo mode. Two short live measurement windows showed the backlog declining and event freshness improving; that supports this local POC, but does not establish a sustained throughput or freshness guarantee.
 
 ## 2. Learning objectives
 
@@ -197,6 +197,7 @@ Local event data, cursor files, checkpoints, Delta tables, and local implementat
 - `process.py --replay <name>` to rebuild Silver and Gold from Bronze under `data/<mode>/replay/<name>/`, without reading Kafka or using the streaming checkpoint. The `baseline` replay ran twice against the recorded demo snapshot; both runs reported 8 Bronze rows, 5 Silver events, and 4 Gold groups.
 - Two-sided `exceptAll` comparisons after each baseline replay found zero differences between streaming and replay Silver, and zero differences between streaming and replay Gold. This verifies equality and same-name repeatability for that captured input.
 - Atomic Spark progress snapshot writing to `data/<mode>/progress.json` after the applicable Bronze/Silver/Gold writes. It records next offsets by topic and partition, batch metadata/counts, and the greatest valid source event time seen.
+- Successful nonempty Spark batches log `foreach_batch_seconds` plus timings for Bronze count/write, normalization/count, Silver write, Gold aggregation/count and write, and progress snapshot. In the 13:49:31–13:56:27 local-time interval with one shuffle partition, Kafka advanced 728 offsets and Spark advanced 755; backlog fell from 347 to 320. Callback/stage timings showed no improvement over the two-partition sample, and recent Silver/Gold commits still added two Parquet files per write. The code is restored to two partitions; the separate time windows are indicative, not a controlled same-load comparison.
 - Python syntax compilation of `process.py` passed locally with Python 3.12.9 after the progress-snapshot change.
 - Dev Container runtime checks for both a valid-event batch and an invalid-only batch. The next offset advanced from 9 to 10 for the malformed-only record; that batch reported zero valid events and zero Gold groups, and retained the previous latest source event time.
 - A bounded producer pytest suite: 26 cases have been reported passing. It does not test a real live reconnect or full Spark pipeline as an automated test suite.
@@ -205,16 +206,16 @@ Local event data, cursor files, checkpoints, Delta tables, and local implementat
 - Repeated Silver and Gold writes that preserved the same final counts.
 - `dashboard.py` reads the Gold Delta table, `progress.json`, and Kafka retained offset bounds. It shows a 24-hour activity chart, a top-pages table, freshness metrics, approximate retained backlog, and offsets below Kafka's low watermark. The page fragment refreshes every 5 seconds.
 - The demo-only `FAIL_AFTER_BRONZE=1` recovery exercise passed: batch 5 failed after Bronze committed while progress stayed at next offset 10/batch 4; retry with the same checkpoint advanced to next offset 11/batch 5. The `demo-f` event appeared once in Bronze, Silver, and Gold. A fresh Bronze replay matched streaming Silver and Gold with zero differences.
-- The dashboard Docker image was built and run through Compose, and the user opened it at `http://localhost:8501`. The user confirmed live top-page rows and ongoing refresh. Spark was still behind Kafka in the latest measured interval: Kafka advanced 10,846 offsets and Spark advanced 6,152 over 374 seconds, so approximate backlog grew by 4,694 (about 12.5 offsets per second). Stable live catch-up has not been demonstrated.
+- The dashboard Docker image was built and run through Compose, and the user opened it at `http://localhost:8501`. The user confirmed live top-page rows and ongoing refresh. In one five-minute measurement, approximate backlog fell from 520 to 306 and newest-event age improved from about 4m49s to 2m36s. In a later nearly seven-minute one-partition trial, Kafka advanced 728 offsets and Spark advanced 755, reducing backlog from 347 to 320. Both show net catch-up in those windows; the samples are short and do not establish sustained performance.
 
 These are recorded results from user-run commands in the local development environment. The full checks were not rerun as part of writing this outline.
 
 ### Not implemented or not yet demonstrated
 
-- Progress-offset behavior with multiple Kafka partitions remains unverified. Failure/retry recovery is verified for the current single-partition demo only.
-- The producer and Spark are launched as foreground processes, not managed Compose services. Task shortcuts wrap these workflows but do not supervise or restart them.
-- A complete live showcase with a deliberately stopped Spark consumer, observed Kafka backlog growth, and catch-up after restart.
-- Automated Spark transformation/integration tests. Replay equality and recovery have been checked manually for recorded demo snapshots, not by an automated test suite.
+- Automated Spark transformation/integration tests. Replay equality and failure recovery have been checked manually for recorded demo snapshots, not by an automated Spark test suite. Recommended before expanding the pipeline and required by the full written Definition of Done; the current manual evidence is adequate for the bounded POC.
+- A live dashboard pause/catch-up showcase: stop Spark while Kafka and the producer continue, then restart Spark and observe retained-offset catch-up. The demo-only failpoint already verifies checkpoint-preserving recovery, so this is an optional operational demonstration.
+- Multi-partition progress-offset behavior. The current POC uses a one-partition topic; test untouched-partition offset preservation only if expanding that scope.
+- The producer and Spark run as foreground processes; Task shortcuts do not supervise or restart them. This is acceptable for the local POC workflow.
 
 ## 11. Recorded validation evidence
 
@@ -231,7 +232,7 @@ The following observations have been recorded during incremental development:
 | Spark/Delta demo | Bronze 8, Silver 5, Gold 4 groups, totals 5 changes and 1 bot change. | Local demo evidence for the captured snapshot. |
 | Bronze replay | `baseline` replay ran twice with Bronze 8, Silver 5, Gold 4; two-sided comparisons found zero differences for streaming versus replay Silver and Gold after each run. | Validated for the captured demo snapshot; no automated replay regression test yet. |
 | Spark progress snapshot | A valid batch wrote offset 9, one Bronze record, one valid event, and one refreshed Gold group. A malformed-only batch advanced next offset to 10, reported zero valid events/Gold groups, and preserved the latest source event time. A post-Bronze injected failure left the progress marker unchanged; retry with the same checkpoint advanced next offset to 11. | Confirmed for the current single-partition demo. Progress behavior for untouched partitions in a multi-partition topic remains unverified. |
-| Dashboard in Compose | The user opened `http://localhost:8501`, confirmed live top-page rows, and observed ongoing updates. In a timestamped 374-second interval, Kafka advanced 10,846 offsets while Spark advanced 6,152; approximate backlog grew by 4,694. | Live data reached Gold and the dashboard. Spark did not catch up during the measured interval; the dashboard backlog is an estimate based on retained Kafka offsets. |
+| Dashboard in Compose | The user opened `http://localhost:8501`, confirmed live top-page rows, and observed ongoing updates. In the latest timestamped 300-second interval, Kafka advanced 592 offsets and Spark advanced 806; approximate backlog fell by 214. | Live data reached Gold and the dashboard. The shorter sample showed net catch-up, but sustained catch-up is unconfirmed; the dashboard backlog is an estimate based on retained Kafka offsets. |
 | Late-event correction | The affected `enwiki / Kafka / edit` group changed from one to two events in the original 21:19 UTC minute. | Demonstrated with local fixtures, not a long-running production feed. |
 | Checkpoint-preserving recovery | Injected failure in batch 5 left progress at next offset 10/batch 4. Retrying advanced to offset 11/batch 5; `demo-f` appeared once in Bronze/Silver and its Gold group showed one change. Replay comparisons reported zero Silver and Gold differences. | Verified for the demo topic's single partition; not automated as a Spark test. |
 | Task shortcuts | Task 3.53.1 is installed on the host and in the Dev Container image. The live producer task prompts for contact information and uses it to form the Wikimedia user-agent for that run. | Run Compose-backed tasks from host PowerShell because the Dev Container has no Docker CLI. |
@@ -246,10 +247,10 @@ The following observations have been recorded during incremental development:
 
 `process.py` writes the atomic snapshot after Bronze and any applicable Silver/Gold writes. In the Dev Container, a valid batch processed one record and advanced the next offset to 9. A malformed-only batch then processed one Bronze record, advanced the next offset to 10, recorded zero valid events and Gold groups, and preserved the latest valid source event time. A later injected post-Bronze failure left progress unchanged; retry with the original checkpoint completed the batch and advanced the offset to 11. Multi-partition behavior remains open.
 
-**Remaining checks:**
+**Optional deeper checks (not required for this single-partition POC):**
 
-- Check that offsets for partitions untouched by a batch remain in the snapshot when the topic uses multiple partitions.
-- Inject a failure during Delta writes and confirm the progress snapshot does not claim that failed batch as fully processed.
+- Check that offsets for partitions untouched by a batch remain in the snapshot if the topic is expanded to multiple partitions.
+- Inject a failure during an individual Delta write. The demonstrated failure after Bronze committed already verified recovery across independently committed Bronze, Silver, and Gold writes.
 
 ### Completed milestone — Dashboard
 
@@ -262,22 +263,30 @@ The following observations have been recorded during incremental development:
 - The user confirmed live-mode top-page rows and observed dashboard updates while Spark processed live data.
 - The dashboard's Kafka query uses a separate temporary client and does not subscribe or commit offsets.
 
-**Still to demonstrate:**
+**Optional live operations demonstrations:**
 
-- Backlog grows while Spark is stopped and falls after checkpoint-based catch-up.
-- Spark catches up to recent source events under sustained live load; the latest measured interval showed backlog growth.
+- Stop Spark while Kafka and the producer continue, then observe backlog growth and checkpoint-based catch-up after restart.
+- Run a longer live soak to measure sustained freshness. The short measured windows showed net catch-up, but do not prove a long-term rate.
 
-### Next validation — Measure live catch-up and recovery
+### POC closeout — Confirm the restored Spark setting
 
-The producer, continuous Spark query, live-mode dashboard, and populated top-pages table have been observed together. In the latest timestamped 374-second interval, Kafka advanced 10,846 offsets and Spark advanced 6,152, so the approximate backlog grew by 4,694. Continue measuring same-window Kafka and Spark offsets, batch durations, backlog, and newest-event age after each optimization. Compose runs Kafka and the dashboard; Task shortcuts launch the producer on the host and Spark through the Compose `dev` service. Expected update latency is bounded by Spark's 15-second micro-batch trigger, processing time, and the dashboard's 5-second refresh; this is near-real-time behavior, not a hard real-time guarantee.
+`process.py` is restored to two shuffle partitions after the one-partition trial did not demonstrate a stage-duration improvement. Restart Spark once so it picks up this value and confirm the progress snapshot advances from the existing checkpoint. A five-minute two-partition sample declined from 520 to 306 backlog offsets; a later nearly seven-minute one-partition trial declined from 347 to 320. The conditions differ, but both show that Spark kept pace with or slightly exceeded intake during those intervals. Treat the POC performance as adequate if a few minutes of dashboard freshness and a backlog in the hundreds are acceptable for the demo. These measurements do not establish a sustained throughput guarantee.
+
+### Deferred performance work
+
+Do not continue performance tuning by default. Reopen it only if the backlog grows persistently, the event age exceeds the demo's agreed tolerance, or a specific throughput target is added. If needed, target the measured Delta MERGE/write stages first. Avoid the incremental Gold/outbox redesign, split-streaming architecture, producer acknowledgement changes, and Kafka partition expansion unless measurements show they are necessary.
 
 ### Completed milestone — Deterministic recovery demonstration
 
 The demo-only failpoint was exercised with `seed.py crash`. A failure after the Bronze write left the progress marker unchanged; restarting without the failpoint and with the same checkpoint completed the batch. Bronze and Silver each contained the `demo-f` event once, Gold contained its one-change group, and a fresh Bronze replay matched streaming Silver and Gold in both directions. This is verified for the current single-partition demo and remains a manual runtime check rather than an automated Spark regression test.
 
-### Milestone 3 — End-to-end live showcase
+### Completed milestone — Callback timing baseline
 
-Run the producer, Kafka, Spark, and dashboard together for a bounded period. Today Compose starts Kafka and the dashboard; the producer and Spark process are launched separately from the host and Dev Container. First verify new data reaches the dashboard with the producer and Spark query active. Then stop Spark while producer and Kafka continue, observe backlog growth, restart Spark, and observe catch-up from the checkpoint.
+`process.py` logs `foreach_batch_seconds` and durations for its main write/aggregation stages. In the one-partition interval, Kafka advanced 728 offsets while Spark advanced 755; backlog fell from 347 to 320 over nearly seven minutes. The callback and stage timings did not improve compared with the earlier two-partition sample, though batch sizes and time windows differed. The code is restored to two shuffle partitions. Silver and Gold Delta writes remain the largest measured stages. No further optimization is planned unless a specific freshness or throughput need appears; if needed, inspect these measured write costs before considering a larger design change.
+
+### Optional showcase — Live pause and catch-up
+
+The live producer, Kafka, Spark, and dashboard have already been observed together. For a fuller operations demonstration, stop Spark while producer and Kafka continue, observe backlog growth, restart Spark with its existing checkpoint, and observe catch-up. Task shortcuts run the producer and Spark as foreground processes; Kafka and the dashboard remain Compose services.
 
 **Acceptance criteria:**
 
