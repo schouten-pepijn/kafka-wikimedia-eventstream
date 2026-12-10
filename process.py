@@ -16,7 +16,7 @@ from uuid import uuid4
 from confluent_kafka import Consumer, KafkaException, TopicPartition
 from delta import configure_spark_with_delta_pip
 from delta.tables import DeltaTable
-from pyspark.sql import DataFrame, SparkSession, Window
+from pyspark.sql import Column, DataFrame, Row, SparkSession, Window
 from pyspark.sql import functions as F
 
 from config import (
@@ -45,6 +45,7 @@ PAYLOAD_SCHEMA = (
 
 MAX_RECENT_BATCHES = 500
 KAFKA_METADATA_TIMEOUT_SECONDS = 2
+DELAY_PERCENTILE_ACCURACY = 1_000
 
 
 # Gold has one row for each UTC minute, wiki, namespace, title, and change type.
@@ -141,6 +142,56 @@ def sample_kafka_offsets(
             consumer.close()
 
 
+def delay_aggregate_columns(
+    start_time: Column,
+    end_time: Column,
+    prefix: str,
+) -> list[Column]:
+    """Build Spark aggregates for nonnegative delay percentiles and coverage."""
+    delay_seconds = (
+        F.unix_micros(end_time) - F.unix_micros(start_time)
+    ) / F.lit(1_000_000.0)
+    valid_delay = F.when(delay_seconds >= 0, delay_seconds)
+
+    return [
+        F.count(valid_delay).alias(f"{prefix}_sample_count"),
+        F.count(F.when(delay_seconds < 0, F.lit(1))).alias(
+            f"{prefix}_negative_count"
+        ),
+        F.percentile_approx(
+            valid_delay,
+            [0.5, 0.95],
+            DELAY_PERCENTILE_ACCURACY,
+        ).alias(f"{prefix}_percentiles"),
+    ]
+
+
+def delay_summary(
+    row: Row,
+    prefix: str,
+    eligible_records: int,
+) -> dict[str, int | float | None]:
+    """Convert one Spark delay aggregate into JSON-friendly coverage metrics."""
+    sample_count = int(row[f"{prefix}_sample_count"] or 0)
+    negative_count = int(row[f"{prefix}_negative_count"] or 0)
+    percentiles = row[f"{prefix}_percentiles"]
+
+    p50_seconds = percentiles[0] if percentiles is not None else None
+    p95_seconds = percentiles[1] if percentiles is not None else None
+
+    return {
+        "p50_seconds": float(p50_seconds) if p50_seconds is not None else None,
+        "p95_seconds": float(p95_seconds) if p95_seconds is not None else None,
+        "sample_count": sample_count,
+        "eligible_records": eligible_records,
+        "missing_or_invalid_count": max(
+            0,
+            eligible_records - sample_count - negative_count,
+        ),
+        "negative_count": negative_count,
+    }
+
+
 def write_progress_snapshot(
     bronze: DataFrame,
     events: DataFrame,
@@ -199,23 +250,44 @@ def write_progress_snapshot(
 
             next_offsets[topic_name][partition] = next_offset
 
-    # Collect only one aggregated row per topic and partition, not every record.
+    # Collect one summary row per partition, not every Kafka record. The delay
+    # percentiles reuse this same Spark aggregation and cover raw Bronze rows.
     batch_offsets = (
         bronze.groupBy("topic", "partition")
-        .agg(F.max("offset").alias("max_offset"))
+        .agg(
+            F.max("offset").alias("max_offset"),
+            F.count(F.lit(1)).alias("record_count"),
+            *delay_aggregate_columns(
+                F.col("received_at"),
+                F.col("bronze_at"),
+                "received_to_bronze",
+            ),
+        )
         .collect()
     )
 
+    received_to_bronze_by_partition: dict[str, dict[str, int | float | None]] = {}
     for row in batch_offsets:
         topic_name = row["topic"]
         partition = row["partition"]
         max_offset = row["max_offset"]
+        record_count = row["record_count"]
 
-        if not isinstance(topic_name, str) or partition is None or max_offset is None:
+        if (
+            not isinstance(topic_name, str)
+            or partition is None
+            or max_offset is None
+            or record_count is None
+        ):
             raise ValueError("Kafka batch contains a null topic, partition, or offset")
 
         topic_offsets = next_offsets.setdefault(topic_name, {})
         topic_offsets[str(partition)] = int(max_offset) + 1
+        received_to_bronze_by_partition[str(partition)] = delay_summary(
+            row,
+            "received_to_bronze",
+            int(record_count),
+        )
 
     # Keep the greatest source event time seen so far, including when a batch
     # contains no valid events.
@@ -235,7 +307,12 @@ def write_progress_snapshot(
         latest_times.append(parsed_previous.astimezone(UTC))
 
     latest_event_row = events.agg(
-        F.max("event_time").alias("latest_event_time")
+        F.max("event_time").alias("latest_event_time"),
+        *delay_aggregate_columns(
+            F.col("event_time"),
+            F.col("received_at"),
+            "event_to_received",
+        ),
     ).first()
     batch_latest = (
         latest_event_row["latest_event_time"] if latest_event_row is not None else None
@@ -247,6 +324,14 @@ def write_progress_snapshot(
 
     latest_source_event_time = (
         format_utc_timestamp(max(latest_times)) if latest_times else None
+    )
+    if latest_event_row is None:
+        raise RuntimeError("Spark returned no row for the event-time summary")
+
+    event_to_received = delay_summary(
+        latest_event_row,
+        "event_to_received",
+        valid_unique_events,
     )
 
     # This is an approximate health sample, not consumer-group lag. If Kafka is
@@ -277,6 +362,10 @@ def write_progress_snapshot(
             "gold_groups_refreshed": gold_groups_refreshed,
             "stage_seconds": stage_seconds,
             "kafka_offsets": kafka_offsets,
+            "delay_metrics": {
+                "event_to_received": event_to_received,
+                "received_to_bronze_by_partition": received_to_bronze_by_partition,
+            },
         }
     )
     recent_batches = recent_batches[-MAX_RECENT_BATCHES:]
