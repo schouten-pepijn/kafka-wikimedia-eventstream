@@ -41,6 +41,8 @@ PAYLOAD_SCHEMA = (
     "minor BOOLEAN"
 )
 
+MAX_RECENT_BATCHES = 500
+
 
 # Gold has one row for each UTC minute, wiki, namespace, title, and change type.
 GOLD_KEYS = ["minute_utc", "wiki", "namespace", "title", "change_type"]
@@ -77,6 +79,7 @@ def write_progress_snapshot(
     bronze_records: int,
     valid_unique_events: int,
     gold_groups_refreshed: int,
+    stage_seconds: dict[str, float | None],
 ) -> None:
     """Write the dashboard's snapshot after a microbatch finishes successfully.
 
@@ -87,10 +90,14 @@ def write_progress_snapshot(
         bronze_records: Number of Kafka rows written to Bronze.
         valid_unique_events: Number of accepted events after parsing/deduping.
         gold_groups_refreshed: Number of Gold groups recalculated for this batch.
+        stage_seconds: Elapsed time for each measured batch phase. ``None`` means
+            that the phase was skipped for this batch.
 
     The saved offsets are the next offsets Spark should process, so each is the
     largest offset in the batch plus one. The file is replaced atomically only
-    after the caller has completed the Bronze/Silver/Gold writes.
+    after the caller has completed the Bronze/Silver/Gold writes. The bounded
+    batch history replaces an existing record with the same batch ID so a
+    retried microbatch does not create duplicate history entries.
     """
     progress_path = ROOT / "progress.json"
     previous = read_json(progress_path, {})
@@ -157,13 +164,11 @@ def write_progress_snapshot(
 
         latest_times.append(parsed_previous.astimezone(UTC))
 
-    latest_event_row = (
-        events.agg(F.max("event_time").alias("latest_event_time")).first()
-    )
+    latest_event_row = events.agg(
+        F.max("event_time").alias("latest_event_time")
+    ).first()
     batch_latest = (
-        latest_event_row["latest_event_time"]
-        if latest_event_row is not None
-        else None
+        latest_event_row["latest_event_time"] if latest_event_row is not None else None
     )
     if batch_latest is not None:
         if batch_latest.tzinfo is None:
@@ -174,17 +179,45 @@ def write_progress_snapshot(
         format_utc_timestamp(max(latest_times)) if latest_times else None
     )
 
+    # Older progress files do not have history yet, so start with an empty list.
+    stored_history = previous.get("recent_batches", [])
+    if not isinstance(stored_history, list) or any(
+        not isinstance(item, dict) for item in stored_history
+    ):
+        raise TypeError(
+            "progress.json field 'recent_batches' must be a list of objects"
+        )
+
+    # Spark may retry a batch after its output writes succeeded. Replace its old
+    # history row so the retry is recorded once rather than counted twice.
+    recent_batches = [
+        item for item in stored_history if item.get("batch_id") != batch_id
+    ]
+    batch_at = format_utc_timestamp(datetime.now(UTC))
+    recent_batches.append(
+        {
+            "batch_id": batch_id,
+            "recorded_at": batch_at,
+            "bronze_records": bronze_records,
+            "valid_unique_events": valid_unique_events,
+            "gold_groups_refreshed": gold_groups_refreshed,
+            "stage_seconds": stage_seconds,
+        }
+    )
+    recent_batches = recent_batches[-MAX_RECENT_BATCHES:]
+
     snapshot: dict[str, object] = {
         "topic": TOPIC,
         "next_offsets": next_offsets,
         "last_successful_batch_id": batch_id,
-        "last_batch_at": format_utc_timestamp(datetime.now(UTC)),
+        "last_batch_at": batch_at,
         "latest_source_event_time": latest_source_event_time,
         "last_batch_counts": {
             "bronze_records": bronze_records,
             "valid_unique_events": valid_unique_events,
             "gold_groups_refreshed": gold_groups_refreshed,
         },
+        "recent_batches": recent_batches,
     }
 
     # Atomic replacement prevents the dashboard from reading partial JSON.
@@ -684,6 +717,20 @@ def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
             # Invalid-only batches still advance progress after Bronze succeeds.
             # For valid batches this runs only after Silver and Gold have succeeded.
             phase_started_at = perf_counter()
+
+            stage_seconds: dict[str, float | None] = {
+                "bronze_count": bronze_count_seconds,
+                "bronze_write": bronze_write_seconds,
+                "normalize_count": normalize_count_seconds,
+                "silver_write": silver_write_seconds
+                if valid_unique_events > 0
+                else None,
+                "gold_aggregation": gold_aggregation_seconds
+                if valid_unique_events > 0
+                else None,
+                "gold_write": gold_write_seconds if gold_groups_refreshed > 0 else None,
+            }
+
             write_progress_snapshot(
                 bronze,
                 events,
@@ -691,6 +738,7 @@ def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
                 bronze_records=bronze_records,
                 valid_unique_events=valid_unique_events,
                 gold_groups_refreshed=gold_groups_refreshed,
+                stage_seconds=stage_seconds,
             )
             progress_snapshot_seconds = perf_counter() - phase_started_at
 
