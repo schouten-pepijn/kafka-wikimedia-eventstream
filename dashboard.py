@@ -6,8 +6,9 @@ offset bounds to estimate how much work remains for Spark.
 """
 
 import logging
-from collections.abc import Callable
-from datetime import UTC, datetime
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import cast
 from uuid import uuid4
 
@@ -17,6 +18,16 @@ from confluent_kafka import Consumer, KafkaException, TopicPartition
 from deltalake import DeltaTable
 
 from config import BOOTSTRAP, ROOT, TOPIC, read_json
+from pageviews_analysis import (
+    GoldActivity,
+    compare_pageviews_to_gold,
+    normalize_page_title,
+)
+from pageviews_snapshot import (
+    PageviewRecord,
+    PageviewsSnapshot,
+    load_pageviews_snapshot,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -30,6 +41,9 @@ GOLD_COLUMNS = {
     "bot_changes",
 }
 REFRESH_SECONDS = 5
+PAGEVIEWS_SNAPSHOT_PATH = (
+    Path(__file__).with_name("data") / "pageviews" / "watchlist_snapshot.json"
+)
 TIME_RANGES_HOURS: dict[str, int | None] = {
     "Last hour": 1,
     "Last 6 hours": 6,
@@ -56,7 +70,12 @@ NAMESPACE_LABELS = {
     15: "Category talk",
 }
 WIKI_NAMESPACE_LABELS = {
-    "enwiki": {118: "Draft", 119: "Draft talk", 828: "Module", 829: "Module talk"},
+    "enwiki": {
+        118: "Draft",
+        119: "Draft talk",
+        828: "Module",
+        829: "Module talk",
+    },
 }
 
 
@@ -146,8 +165,10 @@ def age_label(timestamp: object) -> str:
 
     if age_seconds < 60:
         return f"{age_seconds}s ago"
+
     if age_seconds < 3600:
         return f"{age_seconds // 60}m ago"
+
     return f"{age_seconds // 3600}h ago"
 
 
@@ -228,6 +249,168 @@ def kafka_offset_counts(
     except KafkaException:
         LOGGER.exception("Could not query Kafka offsets for topic %s", TOPIC)
         return None
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def read_pageviews_snapshot() -> PageviewsSnapshot:
+    """Read the validated, locally cached pageviews snapshot."""
+    return load_pageviews_snapshot(PAGEVIEWS_SNAPSHOT_PATH)
+
+
+def gold_activity_rows(
+    gold: pd.DataFrame,
+    pageview_records: tuple[PageviewRecord, ...],
+) -> Iterator[GoldActivity]:
+    """Yield matching article rows for the daily pageviews comparison."""
+    watchlist_keys = {
+        (record.wiki, normalize_page_title(record.title)) for record in pageview_records
+    }
+    namespace_ids = pd.to_numeric(gold["namespace"], errors="coerce")
+    article_rows = gold.loc[
+        (namespace_ids == 0) & gold["wiki"].notna() & gold["title"].notna()
+    ].copy()
+    article_rows["title_key"] = article_rows["title"].map(normalize_page_title)
+    article_keys = pd.MultiIndex.from_arrays(
+        [article_rows["wiki"], article_rows["title_key"]]
+    )
+    article_rows = article_rows.loc[article_keys.isin(watchlist_keys)]
+
+    for row in article_rows.itertuples(index=False):
+        yield GoldActivity(
+            minute_utc=pd.Timestamp(row.minute_utc).to_pydatetime(),
+            wiki=str(row.wiki),
+            namespace=int(row.namespace),
+            title=str(row.title),
+            changes=int(row.changes),
+        )
+
+
+def render_pageviews_comparison(gold: pd.DataFrame, selected_wiki: str) -> None:
+    """Show daily pageviews beside captured edits for one watchlist subject."""
+    st.subheader("Watchlist pageviews and captured changes")
+    try:
+        snapshot = read_pageviews_snapshot()
+    except FileNotFoundError:
+        st.info("No pageviews snapshot yet. Run `python pageviews.py` to fetch it.")
+        return
+    except (OSError, TypeError, ValueError):
+        LOGGER.exception("Could not read the pageviews snapshot")
+        st.error("Pageviews snapshot is invalid. Check the application logs.")
+        return
+
+    comparisons = compare_pageviews_to_gold(
+        snapshot.records,
+        gold_activity_rows(gold, snapshot.records),
+        coverage_start=gold["minute_utc"].min().to_pydatetime(),
+        coverage_end=gold["minute_utc"].max().to_pydatetime(),
+    )
+    comparison_frame = pd.DataFrame.from_records(
+        [
+            {
+                "subject_key": row.subject_key,
+                "wiki": row.wiki,
+                "title": row.title,
+                "pageview_date": row.pageview_date,
+                "views": row.views,
+                "captured_changes": row.captured_changes,
+            }
+            for row in comparisons
+        ],
+        columns=[
+            "subject_key",
+            "wiki",
+            "title",
+            "pageview_date",
+            "views",
+            "captured_changes",
+        ],
+    )
+    comparison_frame["pageview_date"] = pd.to_datetime(
+        comparison_frame["pageview_date"],
+        utc=True,
+    )
+
+    if comparison_frame.empty:
+        st.info("The pageviews snapshot has no records to display.")
+        return
+
+    controls = st.columns(2)
+    subjects = sorted(comparison_frame["subject_key"].unique().tolist())
+    selected_subject = controls[0].selectbox(
+        "Watchlist subject",
+        options=subjects,
+        key="pageviews_subject",
+    )
+    pageviews_window = controls[1].selectbox(
+        "Pageviews date range",
+        options=["Last 7 available days", "All available dates"],
+        key="pageviews_date_range",
+    )
+
+    selected = comparison_frame.loc[comparison_frame["subject_key"] == selected_subject]
+    if selected_wiki != "All wikis":
+        selected = selected.loc[selected["wiki"] == selected_wiki]
+    if pageviews_window == "Last 7 available days":
+        first_date = snapshot.end_date - timedelta(days=6)
+        selected = selected.loc[
+            selected["pageview_date"] >= pd.Timestamp(first_date, tz="UTC")
+        ]
+
+    if selected.empty:
+        st.info("No watchlist rows match the selected wiki and date range.")
+        return
+
+    gold_start = gold["minute_utc"].min().to_pydatetime().astimezone(UTC)
+    gold_end = gold["minute_utc"].max().to_pydatetime().astimezone(UTC)
+    st.caption(
+        f"Snapshot covers {snapshot.start_date} through {snapshot.end_date} UTC; "
+        f"fetched {snapshot.fetched_at.astimezone(UTC):%Y-%m-%d %H:%M UTC}. "
+        f"Gold contains events from {gold_start:%Y-%m-%d %H:%M} through "
+        f"{gold_end:%Y-%m-%d %H:%M} UTC. Dates outside that range have "
+        "unavailable edit counts; dates inside it may still contain capture gaps. "
+        "Views are Wikimedia all-access, all-agent pageviews. Captured changes "
+        "come from this lab's Kafka and Spark pipeline."
+    )
+    if selected["captured_changes"].isna().all():
+        st.warning(
+            "These pageview dates do not overlap Gold's event range, so captured "
+            "edit counts are unavailable rather than zero."
+        )
+
+    views_by_day = (
+        selected.pivot(index="pageview_date", columns="wiki", values="views")
+        .fillna(0)
+        .sort_index()
+    )
+    changes_by_day = (
+        selected.pivot(
+            index="pageview_date",
+            columns="wiki",
+            values="captured_changes",
+        )
+        .fillna(0)
+        .sort_index()
+    )
+    chart_columns = st.columns(2)
+    chart_columns[0].caption("Pageviews per day")
+    chart_columns[0].line_chart(views_by_day)
+    chart_columns[1].caption("Captured changes per day")
+    chart_columns[1].line_chart(changes_by_day)
+
+    display_rows = selected.copy()
+    display_rows["pageview_date"] = display_rows["pageview_date"].dt.strftime(
+        "%Y-%m-%d"
+    )
+    display_rows["captured_changes"] = display_rows["captured_changes"].map(
+        lambda value: "Unavailable" if pd.isna(value) else f"{int(value):,}"
+    )
+    st.dataframe(
+        display_rows[
+            ["pageview_date", "wiki", "title", "views", "captured_changes"]
+        ].sort_values(["pageview_date", "wiki"]),
+        hide_index=True,
+        width="stretch",
+    )
 
 
 def render_dashboard() -> None:
@@ -315,9 +498,7 @@ def render_dashboard() -> None:
         filtered = filtered.loc[namespace_ids.notna() & (namespace_ids % 2 == 1)]
     elif page_scope == "Other pages":
         filtered = filtered.loc[
-            namespace_ids.notna()
-            & (namespace_ids != 0)
-            & (namespace_ids % 2 == 0)
+            namespace_ids.notna() & (namespace_ids != 0) & (namespace_ids % 2 == 0)
         ]
     if selected_wiki != "All wikis":
         filtered = filtered.loc[filtered["wiki"] == selected_wiki]
@@ -345,6 +526,7 @@ def render_dashboard() -> None:
 
     if selected.empty:
         st.info("No Gold activity matches these filters.")
+        render_pageviews_comparison(gold, selected_wiki)
         return
 
     # Summarize the selected rows so each KPI follows the filters above.
@@ -378,7 +560,9 @@ def render_dashboard() -> None:
     activity = activity.reindex(minute_index, fill_value=0)
     activity.index.name = "minute_utc"
     st.subheader(f"Changes by minute · {selected_range}")
-    st.caption("Zero means no captured changes; it may include capture gaps. Times are UTC.")
+    st.caption(
+        "Zero means no captured changes; it may include capture gaps. Times are UTC."
+    )
     st.line_chart(activity)
 
     st.subheader(f"Most changed pages · {selected_range}")
@@ -396,6 +580,7 @@ def render_dashboard() -> None:
         .head(10)
     )
     st.dataframe(top_pages, hide_index=True, width="stretch")
+    render_pageviews_comparison(gold, selected_wiki)
 
 
 # Streamlit page settings must be set before the page writes any content.
