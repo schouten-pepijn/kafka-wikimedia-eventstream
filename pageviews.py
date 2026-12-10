@@ -14,6 +14,9 @@ WIKI_PROJECTS = {
     "nlwiki": "nl.wikipedia.org",
 }
 WATCHLIST_PATH = Path(__file__).with_name("pageviews_watchlist.json")
+PAGEVIEWS_SNAPSHOT_PATH = (
+    Path(__file__).with_name("data") / "pageviews" / "watchlist_snapshot.json"
+)
 PAGEVIEWS_LOOKBACK_DAYS = 30
 PAGEVIEWS_LATEST_DAY_DELAY = 3
 WIKI_API_URLS = {
@@ -35,6 +38,42 @@ class PageviewRecord:
 
 class AmbiguousPageviewsResponseError(RuntimeError):
     """AQS did not return data that can safely be interpreted as zero views."""
+
+
+def save_pageviews_snapshot(
+    records: list[PageviewRecord],
+    start_date: date,
+    end_date: date,
+    path: Path = PAGEVIEWS_SNAPSHOT_PATH,
+) -> None:
+    """Atomically replace the local pageviews snapshot with this fetched range."""
+    snapshot: dict[str, object] = {
+        "source": "wikimedia_pageviews",
+        "fetched_at": datetime.now(UTC).isoformat(),
+        "start_date": start_date.isoformat(),
+        "end_date": end_date.isoformat(),
+        "records": [
+            {
+                "subject_key": record.subject_key,
+                "wiki": record.wiki,
+                "title": record.title,
+                "pageview_date": record.pageview_date.isoformat(),
+                "views": record.views,
+            }
+            for record in records
+        ],
+    }
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = path.with_suffix(".tmp")
+
+    with temporary_path.open("w", encoding="utf-8") as file:
+        json.dump(snapshot, file, indent=2)
+        file.write("\n")
+        file.flush()
+        os.fsync(file.fileno())
+
+    os.replace(temporary_path, path)
 
 
 def fetch_watchlist_pageviews(
@@ -104,6 +143,7 @@ def fetch_daily_pageviews(
     response = client.get(url)
     try:
         response.raise_for_status()
+
     except httpx.HTTPStatusError as exc:
         if response.status_code == 404:
             raise AmbiguousPageviewsResponseError(
@@ -121,6 +161,7 @@ def fetch_daily_pageviews(
     items = payload.get("items")
     if not isinstance(items, list):
         raise TypeError("Pageviews API response has no items list")
+
     if not items:
         raise AmbiguousPageviewsResponseError(
             "AQS returned no daily records for "
@@ -309,9 +350,7 @@ def main() -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
 
-    end_date = datetime.now(UTC).date() - timedelta(
-        days=PAGEVIEWS_LATEST_DAY_DELAY
-    )
+    end_date = datetime.now(UTC).date() - timedelta(days=PAGEVIEWS_LATEST_DAY_DELAY)
     start_date = end_date - timedelta(days=PAGEVIEWS_LOOKBACK_DAYS - 1)
     timeout = httpx.Timeout(15.0, connect=5.0)
 
@@ -325,6 +364,9 @@ def main() -> None:
             end_date,
         )
         records = fetch_watchlist_pageviews(client, start_date, end_date)
+
+        save_pageviews_snapshot(records, start_date, end_date)
+        LOGGER.info("Saved pageviews snapshot to %s", PAGEVIEWS_SNAPSHOT_PATH)
 
     LOGGER.info(
         "Fetched %s daily pageview records",

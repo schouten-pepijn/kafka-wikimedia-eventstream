@@ -1,5 +1,6 @@
 import json
-from datetime import date
+from datetime import date, datetime
+from io import StringIO
 from pathlib import Path
 
 import httpx
@@ -11,6 +12,7 @@ from pageviews import (
     fetch_daily_pageviews,
     load_watchlist,
     resolve_article_title,
+    save_pageviews_snapshot,
 )
 
 
@@ -227,4 +229,86 @@ def test_load_watchlist_expands_subjects_by_wiki(monkeypatch) -> None:
     assert load_watchlist(path) == [
         ("netherlands", "enwiki", "Netherlands"),
         ("netherlands", "nlwiki", "Nederland"),
+    ]
+
+
+def test_save_pageviews_snapshot_records_metadata_and_replaces_snapshot(
+    monkeypatch,
+) -> None:
+    target_path = Path("data/pageviews/watchlist_snapshot.json")
+    temporary_path = target_path.with_suffix(".tmp")
+    written_text: list[str] = []
+    replaced_paths: list[tuple[Path, Path]] = []
+
+    class MemoryFile(StringIO):
+        def __exit__(self, *args) -> None:
+            written_text.append(self.getvalue())
+            super().__exit__(*args)
+
+        def fileno(self) -> int:
+            return 1
+
+    def fake_open(
+        path: Path,
+        mode: str = "r",
+        buffering: int = -1,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+    ) -> MemoryFile:
+        assert path == temporary_path
+        assert mode == "w"
+        assert encoding == "utf-8"
+        return MemoryFile()
+
+    def fake_replace(source: str | Path, destination: str | Path) -> None:
+        replaced_paths.append((Path(source), Path(destination)))
+
+    monkeypatch.setattr(Path, "mkdir", lambda self, parents, exist_ok: None)
+    monkeypatch.setattr(Path, "open", fake_open)
+    monkeypatch.setattr(pageviews.os, "fsync", lambda file_descriptor: None)
+    monkeypatch.setattr(pageviews.os, "replace", fake_replace)
+
+    first_record = PageviewRecord(
+        "amsterdam", "enwiki", "Amsterdam", date(2026, 12, 1), 120
+    )
+    save_pageviews_snapshot(
+        [first_record], date(2026, 12, 1), date(2026, 12, 30), target_path
+    )
+
+    first_snapshot = json.loads(written_text[0])
+    assert first_snapshot["source"] == "wikimedia_pageviews"
+    assert datetime.fromisoformat(first_snapshot["fetched_at"]).tzinfo is not None
+    assert first_snapshot["start_date"] == "2026-12-01"
+    assert first_snapshot["end_date"] == "2026-12-30"
+    assert first_snapshot["records"] == [
+        {
+            "subject_key": "amsterdam",
+            "wiki": "enwiki",
+            "title": "Amsterdam",
+            "pageview_date": "2026-12-01",
+            "views": 120,
+        }
+    ]
+
+    second_record = PageviewRecord(
+        "amsterdam", "nlwiki", "Amsterdam", date(2026, 12, 2), 95
+    )
+    save_pageviews_snapshot(
+        [second_record], date(2026, 12, 2), date(2026, 12, 31), target_path
+    )
+
+    second_snapshot = json.loads(written_text[1])
+    assert second_snapshot["records"] == [
+        {
+            "subject_key": "amsterdam",
+            "wiki": "nlwiki",
+            "title": "Amsterdam",
+            "pageview_date": "2026-12-02",
+            "views": 95,
+        }
+    ]
+    assert replaced_paths == [
+        (temporary_path, target_path),
+        (temporary_path, target_path),
     ]
