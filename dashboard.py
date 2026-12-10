@@ -30,6 +30,23 @@ from pageviews_snapshot import (
 )
 
 LOGGER = logging.getLogger(__name__)
+SILVER_COLUMNS = {
+    "event_id",
+    "event_time",
+    "wiki",
+    "namespace",
+    "title",
+    "change_type",
+    "is_bot",
+    "length_old",
+    "length_new",
+    "revision_old",
+    "revision_new",
+    "is_minor",
+    "size_delta_bytes",
+    "partition",
+    "offset",
+}
 
 GOLD_COLUMNS = {
     "minute_utc",
@@ -124,6 +141,57 @@ def read_gold() -> pd.DataFrame:
             ] = label
     gold["namespace_label"] = gold["namespace_label"].fillna("Unknown namespace")
     return gold
+
+
+@st.cache_data(ttl=10, show_spinner=False)
+def read_silver() -> pd.DataFrame:
+    """Read event-level Silver rows for revision and size details.
+
+    The dashboard refreshes more often than this cache expires, so the Delta
+    table is read at most once every 10 seconds.
+
+    Returns:
+        Selected Silver columns, or an empty frame before Silver is written.
+
+    Raises:
+        ValueError: If Silver does not contain the expected columns or has
+            invalid event timestamps.
+    """
+    silver_path = ROOT / "silver"
+
+    if not (silver_path / "_delta_log").is_dir():
+        return pd.DataFrame(columns=pd.Index(sorted(SILVER_COLUMNS)))
+
+    silver = DeltaTable(str(silver_path)).to_pandas()
+    missing_columns = SILVER_COLUMNS - set(silver.columns)
+    if missing_columns:
+        raise ValueError(f"Silver table is missing columns: {sorted(missing_columns)}")
+
+    # Keep only the event details the dashboard will display or sort by.
+    silver = silver.loc[:, sorted(SILVER_COLUMNS)].copy()
+    # Keep nullable integer fields as integers instead of displaying them as
+    # floating-point values such as ``1390677466.0`` in the revision table.
+    for column in (
+        "namespace",
+        "length_old",
+        "length_new",
+        "revision_old",
+        "revision_new",
+        "size_delta_bytes",
+        "partition",
+        "offset",
+    ):
+        silver[column] = pd.to_numeric(silver[column], errors="raise").astype("Int64")
+
+    silver["event_time"] = pd.to_datetime(
+        silver["event_time"],
+        utc=True,
+        errors="coerce",
+    )
+    if silver["event_time"].isna().to_numpy().any():
+        raise ValueError("Silver table contains an invalid event_time value")
+
+    return silver
 
 
 def read_progress() -> dict[str, object] | None:
@@ -414,11 +482,12 @@ def render_pageviews_comparison(gold: pd.DataFrame, selected_wiki: str) -> None:
 
 
 def render_dashboard() -> None:
-    """Render current Gold activity and pipeline health in Streamlit.
+    """Render Gold activity, Silver revision details, and pipeline health.
 
     The page combines the latest saved progress snapshot, Kafka's retained
-    offset range, and Gold's 24-hour event aggregates. Streamlit reruns this
-    fragment every ``REFRESH_SECONDS``; it does not control Spark processing.
+    offset range, Gold activity aggregates, and filtered event-level Silver
+    rows. Streamlit reruns this fragment every ``REFRESH_SECONDS``; it does not
+    control Spark processing.
     """
     st.title("Wikipedia Recent Changes")
     st.caption(f"Mode: `{TOPIC.rsplit('.', maxsplit=1)[-1]}`")
@@ -511,6 +580,47 @@ def render_dashboard() -> None:
         cutoff = pd.Timestamp.now(tz="UTC") - pd.Timedelta(value=window_hours, unit="h")
         selected = filtered.loc[filtered["minute_utc"] >= cutoff]
 
+    # Read event details separately so a Silver problem does not hide Gold.
+    try:
+        silver = read_silver()
+    except Exception:
+        # Older demo Silver tables may not yet have the revision columns.
+        LOGGER.exception("Could not read the Silver Delta table")
+        silver = None
+
+    selected_silver: pd.DataFrame | None = None
+    if silver is not None:
+        selected_silver = silver
+
+        # Apply the same page-scope choice used for the Gold summary.
+        silver_namespaces = pd.to_numeric(
+            selected_silver["namespace"],
+            errors="coerce",
+        )
+        if page_scope == "Articles":
+            selected_silver = selected_silver.loc[silver_namespaces == 0]
+        elif page_scope == "Talk pages":
+            selected_silver = selected_silver.loc[
+                silver_namespaces.notna() & (silver_namespaces % 2 == 1)
+            ]
+        elif page_scope == "Other pages":
+            selected_silver = selected_silver.loc[
+                silver_namespaces.notna()
+                & (silver_namespaces != 0)
+                & (silver_namespaces % 2 == 0)
+            ]
+
+        if selected_wiki != "All wikis":
+            selected_silver = selected_silver.loc[
+                selected_silver["wiki"] == selected_wiki
+            ]
+
+        # Silver uses event timestamps; Gold uses the same range at minute grain.
+        if window_hours is not None:
+            selected_silver = selected_silver.loc[
+                selected_silver["event_time"] >= cutoff
+            ]
+
     available_start = gold["minute_utc"].min()
     available_end = gold["minute_utc"].max()
     st.caption(
@@ -580,6 +690,43 @@ def render_dashboard() -> None:
         .head(10)
     )
     st.dataframe(top_pages, hide_index=True, width="stretch")
+
+    st.subheader(f"Recent revisions · {selected_range}")
+    if selected_silver is None:
+        st.info(
+            "Revision details are unavailable for this Silver table. "
+            "It may need to be rebuilt with the revision fields."
+        )
+    elif selected_silver.empty:
+        st.info("No revisions match these filters.")
+    else:
+        # Partition and offset break timestamp ties in a stable Kafka order.
+        recent_revisions = selected_silver.sort_values(
+            ["event_time", "partition", "offset"],
+            ascending=[False, False, False],
+        ).head(50)
+
+        st.dataframe(
+            recent_revisions[
+                [
+                    "event_time",
+                    "wiki",
+                    "namespace",
+                    "title",
+                    "change_type",
+                    "length_old",
+                    "length_new",
+                    "size_delta_bytes",
+                    "revision_old",
+                    "revision_new",
+                    "is_minor",
+                    "is_bot",
+                ]
+            ],
+            hide_index=True,
+            width="stretch",
+        )
+
     render_pageviews_comparison(gold, selected_wiki)
 
 
