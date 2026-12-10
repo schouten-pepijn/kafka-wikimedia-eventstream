@@ -11,7 +11,9 @@ import os
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
+from uuid import uuid4
 
+from confluent_kafka import Consumer, KafkaException, TopicPartition
 from delta import configure_spark_with_delta_pip
 from delta.tables import DeltaTable
 from pyspark.sql import DataFrame, SparkSession, Window
@@ -42,6 +44,7 @@ PAYLOAD_SCHEMA = (
 )
 
 MAX_RECENT_BATCHES = 500
+KAFKA_METADATA_TIMEOUT_SECONDS = 2
 
 
 # Gold has one row for each UTC minute, wiki, namespace, title, and change type.
@@ -69,6 +72,73 @@ def format_utc_timestamp(value: datetime) -> str:
         value = value.replace(tzinfo=UTC)
 
     return value.astimezone(tz=UTC).isoformat().replace("+00:00", "Z")
+
+
+def sample_kafka_offsets(
+    next_offsets: dict[str, dict[str, int]],
+) -> dict[str, dict[str, int]] | None:
+    """Sample retained Kafka offsets for the partitions Spark has tracked.
+
+    The returned values distinguish the low watermark (oldest retained offset)
+    from the exclusive high watermark (the next offset Kafka would assign).
+    Each partition's record includes Spark's next offset, both watermarks, the
+    estimated unread retained offsets, and offsets already removed by retention.
+    This client only requests metadata; it never subscribes, reads records, or
+    commits consumer offsets.
+
+    Returns ``None`` if Kafka metadata cannot be read, so this optional health
+    measurement does not prevent a successfully processed batch from advancing.
+    """
+    stored_topic_offsets = next_offsets.get(TOPIC)
+    if stored_topic_offsets is None:
+        return None
+
+    consumer: Consumer | None = None
+    try:
+        consumer = Consumer(
+            {
+                "bootstrap.servers": BOOTSTRAP,
+                "group.id": f"wiki-process-health-{uuid4()}",
+                "enable.auto.commit": False,
+                "enable.auto.offset.store": False,
+            }
+        )
+        topic_metadata = consumer.list_topics(
+            TOPIC,
+            timeout=KAFKA_METADATA_TIMEOUT_SECONDS,
+        ).topics.get(TOPIC)
+        if topic_metadata is None or topic_metadata.error is not None:
+            return None
+
+        samples: dict[str, dict[str, int]] = {}
+        for partition_id in topic_metadata.partitions:
+            low, high = consumer.get_watermark_offsets(
+                TopicPartition(TOPIC, partition_id),
+                timeout=KAFKA_METADATA_TIMEOUT_SECONDS,
+            )
+            if low < 0 or high < 0:
+                return None
+
+            partition = str(partition_id)
+            # If a partition has not appeared in the progress file yet, begin
+            # measuring from its oldest retained offset.
+            next_offset = stored_topic_offsets.get(partition, low)
+            # High is exclusive; offsets below low have already expired.
+            samples[partition] = {
+                "next_offset": next_offset,
+                "low_watermark": low,
+                "high_watermark": high,
+                "estimated_backlog": max(0, high - max(low, next_offset)),
+                "offsets_passed_retention": max(0, low - next_offset),
+            }
+
+        return samples
+    except KafkaException:
+        LOGGER.exception("Could not sample Kafka offsets for topic %s", TOPIC)
+        return None
+    finally:
+        if consumer is not None:
+            consumer.close()
 
 
 def write_progress_snapshot(
@@ -179,6 +249,10 @@ def write_progress_snapshot(
         format_utc_timestamp(max(latest_times)) if latest_times else None
     )
 
+    # This is an approximate health sample, not consumer-group lag. If Kafka is
+    # unavailable, keep processing and record that the sample could not be made.
+    kafka_offsets = sample_kafka_offsets(next_offsets)
+
     # Older progress files do not have history yet, so start with an empty list.
     stored_history = previous.get("recent_batches", [])
     if not isinstance(stored_history, list) or any(
@@ -202,6 +276,7 @@ def write_progress_snapshot(
             "valid_unique_events": valid_unique_events,
             "gold_groups_refreshed": gold_groups_refreshed,
             "stage_seconds": stage_seconds,
+            "kafka_offsets": kafka_offsets,
         }
     )
     recent_batches = recent_batches[-MAX_RECENT_BATCHES:]
