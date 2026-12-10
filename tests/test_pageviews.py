@@ -1,3 +1,5 @@
+"""Check watchlist loading, Wikimedia requests, and pageviews snapshot writes."""
+
 import json
 from datetime import date, datetime
 from io import StringIO

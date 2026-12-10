@@ -85,6 +85,7 @@ def load_pageviews_snapshot(path: Path) -> PageviewsSnapshot:
 
 
 def _parse_date(value: object, field_name: str) -> date:
+    """Parse one ISO date value and identify which field failed validation."""
     if not isinstance(value, str):
         raise TypeError(f"Pageviews snapshot {field_name} must be a date string")
 
@@ -100,6 +101,7 @@ def _parse_record(
     start_date: date,
     end_date: date,
 ) -> PageviewRecord:
+    """Validate one snapshot row and enforce the declared date coverage."""
     if not isinstance(value, dict):
         raise TypeError(f"Pageviews snapshot record {index} must be an object")
 

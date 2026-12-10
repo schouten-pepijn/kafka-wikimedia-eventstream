@@ -1,3 +1,10 @@
+"""Fetch daily Wikimedia pageviews for the configured article watchlist.
+
+This batch job resolves canonical article titles, fetches a bounded date range,
+and atomically saves a local snapshot for the dashboard. It does not publish to
+Kafka or modify the streaming Bronze, Silver, or Gold tables.
+"""
+
 import json
 import logging
 import os
@@ -173,6 +180,7 @@ def fetch_daily_pageviews(
             raise TypeError("Pageviews item has an invalid views count")
 
         try:
+            # AQS returns one UTC-midnight timestamp for each daily count.
             timestamp_value = datetime.strptime(timestamp, "%Y%m%d%H").replace(
                 tzinfo=UTC
             )
@@ -323,11 +331,11 @@ def load_watchlist(path: Path) -> list[tuple[str, str, str]]:
 
 
 def main() -> None:
-    """Fetch and log a bounded pageviews sample for every watchlist article.
+    """Fetch and save recent daily pageviews for every watchlist article.
 
-    The latest date is held back by a few days because recent daily pageview
-    totals may not have finished arriving. Results are logged only; persistence
-    and dashboard integration are separate implementation steps.
+    The latest date is held back by a few days because recent daily counts may
+    still be incomplete. The saved snapshot is read by the dashboard; this
+    batch job remains separate from the live Kafka and Spark pipeline.
     """
     user_agent = os.environ.get("WIKI_USER_AGENT", "").strip()
     if not user_agent:
