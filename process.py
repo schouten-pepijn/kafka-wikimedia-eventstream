@@ -151,15 +151,20 @@ def write_progress_snapshot(
                 "progress.json field 'latest_source_event_time' must be a string"
             )
 
-        parsed_previous = datetime.fromisoformat(previous_latest.replace("Z", "+00:00"))
+        parsed_previous = datetime.fromisoformat(previous_latest)
         if parsed_previous.tzinfo is None:
             parsed_previous = parsed_previous.replace(tzinfo=UTC)
 
         latest_times.append(parsed_previous.astimezone(UTC))
 
-    batch_latest = events.agg(F.max("event_time").alias("latest_event_time")).first()[
-        "latest_event_time"
-    ]
+    latest_event_row = (
+        events.agg(F.max("event_time").alias("latest_event_time")).first()
+    )
+    batch_latest = (
+        latest_event_row["latest_event_time"]
+        if latest_event_row is not None
+        else None
+    )
     if batch_latest is not None:
         if batch_latest.tzinfo is None:
             batch_latest = batch_latest.replace(tzinfo=UTC)
