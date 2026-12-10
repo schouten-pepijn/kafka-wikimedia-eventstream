@@ -727,6 +727,59 @@ def render_dashboard() -> None:
             width="stretch",
         )
 
+    st.subheader(f"Edit size change distribution · {selected_range}")
+
+    if selected_silver is None:
+        st.info("Edit size details are unavailable for this Silver table.")
+    else:
+        size_edits = selected_silver.loc[
+            (selected_silver["change_type"] == "edit")
+            & selected_silver["size_delta_bytes"].notna()
+        ].copy()
+
+        if size_edits.empty:
+            st.info("No edits with known size changes match these filters.")
+        else:
+            # Right-inclusive bins give zero its own bucket for integer deltas.
+            bins = [
+                float("-inf"),
+                -10_000,
+                -1_000,
+                -100,
+                -1,
+                0,
+                100,
+                1_000,
+                10_000,
+                float("inf"),
+            ]
+            labels = [
+                "<= -10,000",
+                "-9,999 to -1,000",
+                "-999 to -100",
+                "-99 to -1",
+                "0",
+                "1 to 100",
+                "101 to 1,000",
+                "1,001 to 10,000",
+                "> 10,000",
+            ]
+
+            buckets = pd.cut(
+                size_edits["size_delta_bytes"].astype("int64"),
+                bins=bins,
+                labels=labels,
+                include_lowest=True,
+            )
+            size_counts = buckets.value_counts(sort=False).rename("edits").to_frame()
+            size_counts.index.name = "Size change (bytes)"
+
+            st.bar_chart(size_counts)
+            st.caption(
+                "Positive values mean the recorded page size grew; negative values "
+                "mean it shrank. Zero means the byte length stayed the same."
+            )
+
     render_pageviews_comparison(gold, selected_wiki)
 
 
