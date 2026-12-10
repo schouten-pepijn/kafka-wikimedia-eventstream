@@ -237,6 +237,9 @@ def test_replay_rebuilds_silver_and_gold_repeatably(
         "namespace": 0,
         "type": "edit",
         "bot": False,
+        "length": {"old": 1000, "new": 1120},
+        "revision": {"old": 1, "new": 2},
+        "minor": False,
     }
     second_event = {
         "meta": {
@@ -248,6 +251,8 @@ def test_replay_rebuilds_silver_and_gold_repeatably(
         "title": "Streaming",
         "type": "new",
         "bot": True,
+        "length": {"new": 300},
+        "revision": {"new": 3},
     }
     bronze = spark.createDataFrame(
         [
@@ -302,6 +307,23 @@ def test_replay_rebuilds_silver_and_gold_repeatably(
             ("demo-a", 0, "Kafka", 10),
             ("demo-b", None, "Streaming", 13),
         }
+        silver_by_id = {row["event_id"]: row for row in silver_rows}
+        assert (
+            silver_by_id["demo-a"]["length_old"],
+            silver_by_id["demo-a"]["length_new"],
+            silver_by_id["demo-a"]["size_delta_bytes"],
+            silver_by_id["demo-a"]["revision_old"],
+            silver_by_id["demo-a"]["revision_new"],
+            silver_by_id["demo-a"]["is_minor"],
+        ) == (1000, 1120, 120, 1, 2, False)
+        assert (
+            silver_by_id["demo-b"]["length_old"],
+            silver_by_id["demo-b"]["length_new"],
+            silver_by_id["demo-b"]["size_delta_bytes"],
+            silver_by_id["demo-b"]["revision_old"],
+            silver_by_id["demo-b"]["revision_new"],
+            silver_by_id["demo-b"]["is_minor"],
+        ) == (None, 300, None, None, 3, None)
         assert {
             (
                 row["wiki"],
@@ -408,9 +430,7 @@ def test_write_gold_retries_late_updates_without_duplicate_unknown_groups(
         rows = spark.read.format("delta").load(str(gold_path)).collect()
         assert len(rows) == 5
         assert {
-            (row["minute_utc"], row["namespace"]): (
-                row["changes"], row["bot_changes"]
-            )
+            (row["minute_utc"], row["namespace"]): (row["changes"], row["bot_changes"])
             for row in rows
         } == {
             (minute, 0): (2, 1),
@@ -536,3 +556,79 @@ def test_summarize_activity_counts_changes_and_preserves_unknown_namespace(
 
     # Grouping must preserve the total number of supplied events.
     assert sum(row["changes"] for row in rows) == 4
+
+
+def test_normalize_extracts_revision_and_size_fields(spark, process_module):
+    """Keep edit size changes, revision IDs, and nullable minor status."""
+    received_at = datetime(2026, 12, 9, 13, 0, 1)
+    events = [
+        {
+            "meta": {"id": "edit-growth", "dt": "2026-12-09T13:00:00Z"},
+            "wiki": "enwiki",
+            "title": "Growing page",
+            "type": "edit",
+            "length": {"old": 1000, "new": 1250},
+            "revision": {"old": 10, "new": 11},
+            "minor": False,
+        },
+        {
+            "meta": {"id": "edit-shrink", "dt": "2026-12-09T13:00:10Z"},
+            "wiki": "enwiki",
+            "title": "Shrinking page",
+            "type": "edit",
+            "length": {"old": 1250, "new": 1000},
+            "revision": {"old": 11, "new": 12},
+            "minor": True,
+        },
+        {
+            "meta": {"id": "edit-same-size", "dt": "2026-12-09T13:00:20Z"},
+            "wiki": "enwiki",
+            "title": "Same-size page",
+            "type": "edit",
+            "length": {"old": 100, "new": 100},
+            "revision": {"old": 20, "new": 21},
+            "minor": False,
+        },
+        {
+            "meta": {"id": "new-page", "dt": "2026-12-09T13:00:30Z"},
+            "wiki": "enwiki",
+            "title": "New page",
+            "type": "new",
+            "length": {"new": 300},
+            "revision": {"new": 30},
+        },
+    ]
+
+    bronze = spark.createDataFrame(
+        [
+            {
+                "raw_json": json.dumps(event),
+                "received_at": received_at,
+                "topic": "wikipedia.recentchange.demo",
+                "partition": 0,
+                "offset": offset,
+            }
+            for offset, event in enumerate(events)
+        ]
+    )
+
+    rows = {row["event_id"]: row for row in process_module.normalize(bronze).collect()}
+
+    assert rows["edit-growth"]["length_old"] == 1000
+    assert rows["edit-growth"]["length_new"] == 1250
+    assert rows["edit-growth"]["size_delta_bytes"] == 250
+    assert rows["edit-growth"]["revision_old"] == 10
+    assert rows["edit-growth"]["revision_new"] == 11
+    assert rows["edit-growth"]["is_minor"] is False
+
+    assert rows["edit-shrink"]["size_delta_bytes"] == -250
+    assert rows["edit-shrink"]["is_minor"] is True
+
+    assert rows["edit-same-size"]["size_delta_bytes"] == 0
+
+    assert rows["new-page"]["length_old"] is None
+    assert rows["new-page"]["length_new"] == 300
+    assert rows["new-page"]["size_delta_bytes"] is None
+    assert rows["new-page"]["revision_old"] is None
+    assert rows["new-page"]["revision_new"] == 30
+    assert rows["new-page"]["is_minor"] is None

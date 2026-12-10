@@ -14,7 +14,6 @@ from time import perf_counter
 
 from delta import configure_spark_with_delta_pip
 from delta.tables import DeltaTable
-from py4j.java_gateway import pre_server_shutdown
 from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 
@@ -36,8 +35,12 @@ LOGGER = logging.getLogger(__name__)
 PAYLOAD_SCHEMA = (
     "meta STRUCT<id:STRING,dt:STRING,domain:STRING>, "
     "id LONG, timestamp LONG, wiki STRING, title STRING, "
-    "type STRING, bot BOOLEAN, namespace INT"
+    "type STRING, bot BOOLEAN, namespace INT, "
+    "length STRUCT<old:LONG,new:LONG>, "
+    "revision STRUCT<old:LONG,new:LONG>, "
+    "minor BOOLEAN"
 )
+
 
 # Gold has one row for each UTC minute, wiki, namespace, title, and change type.
 GOLD_KEYS = ["minute_utc", "wiki", "namespace", "title", "change_type"]
@@ -325,16 +328,32 @@ def normalize(bronze: DataFrame) -> DataFrame:
         & F.col("event.type").isin(*sorted(EDIT_TYPES))
     )
 
+    length_old = F.col("event.length.old")
+    length_new = F.col("event.length.new")
+    change_type = F.col("event.type")
+
+    # A size delta is meaningful only for an edit with both sizes available.
+    # For page creations and unknown sizes, Spark leaves this value null.
+    size_delta_bytes = F.when(
+        (change_type == "edit") & length_old.isNotNull() & length_new.isNotNull(),
+        length_new - length_old,
+    ).cast("long")
+
     # Keep the fields used for analysis and the Kafka coordinates for tracing.
     edits = selected.select(
         event_id.alias("event_id"),
         event_time.alias("event_time"),
         F.col("event.wiki").alias("wiki"),
-        # Namespace 0 identifies articles. Missing values must stay unknown.
         F.col("event.namespace").alias("namespace"),
         F.col("event.title").alias("title"),
         F.col("event.type").alias("change_type"),
         F.coalesce(F.col("event.bot"), F.lit(False)).alias("is_bot"),
+        length_old.alias("length_old"),
+        length_new.alias("length_new"),
+        F.col("event.revision.old").alias("revision_old"),
+        F.col("event.revision.new").alias("revision_new"),
+        F.col("event.minor").alias("is_minor"),
+        size_delta_bytes.alias("size_delta_bytes"),
         "received_at",
         "topic",
         "partition",
