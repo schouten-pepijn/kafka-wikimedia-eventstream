@@ -8,6 +8,8 @@ A local learning project for collecting Wikipedia Recent Changes with Python, pu
 
 See [PROJECT_OUTLINE.md](PROJECT_OUTLINE.md) for the architecture, data model, POC completion evidence, limitations, and recommended optional extension order.
 
+For a hands-on explanation of the Spark and Delta processing sequence—from Kafka microbatches through Bronze, Silver, Gold, checkpoint recovery, and replay—see the [Spark and Delta walkthrough](SPARK_DELTA_WALKTHROUGH.md).
+
 The implementation plan is kept in the intentionally Git-ignored `notes/` folder for local development.
 
 ## Use the Task shortcuts

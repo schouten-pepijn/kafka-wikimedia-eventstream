@@ -184,6 +184,7 @@ Local event data, cursor files, checkpoints, Delta tables, and local implementat
 | `Taskfile.yml` | Repeatable one-line setup, test, Kafka, demo, Spark, replay, dashboard, and progress commands |
 | `.devcontainer/devcontainer.json` | Dev Container configuration; confirmed working with Zed |
 | `README.md` | Short introduction and current Windows/PowerShell setup instructions |
+| `SPARK_DELTA_WALKTHROUGH.md` | Junior-level, step-by-step explanation of the Spark/Delta call flow, table writes, retry behavior, and replay |
 | `notes/Wikipedia_Kafka_Streaming_Lab.md` | Detailed local implementation guide; intentionally ignored by Git |
 | `PROJECT_OUTLINE.md` | Shareable summary of the project's purpose, architecture, state, and completion goals |
 
