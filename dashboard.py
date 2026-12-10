@@ -30,6 +30,10 @@ from pageviews_snapshot import (
 )
 
 LOGGER = logging.getLogger(__name__)
+WIKI_BASE_URLS = {
+    "enwiki": "https://en.wikipedia.org",
+    "nlwiki": "https://nl.wikipedia.org",
+}
 SILVER_COLUMNS = {
     "event_id",
     "event_time",
@@ -141,6 +145,27 @@ def read_gold() -> pd.DataFrame:
             ] = label
     gold["namespace_label"] = gold["namespace_label"].fillna("Unknown namespace")
     return gold
+
+
+def revision_url(wiki: object, revision_id: object) -> str | None:
+    """Build a Wikipedia revision URL for a known wiki and revision ID."""
+    if (
+        not isinstance(wiki, str)
+        or wiki not in WIKI_BASE_URLS
+        or pd.isna(revision_id)
+    ):
+        return None
+
+    try:
+        revision_number = int(revision_id)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+    # Revision IDs are positive integers; reject invalid or fractional values.
+    if revision_number <= 0 or revision_number != revision_id:
+        return None
+
+    return f"{WIKI_BASE_URLS[wiki]}/w/index.php?oldid={revision_number}"
 
 
 @st.cache_data(ttl=10, show_spinner=False)
@@ -704,7 +729,25 @@ def render_dashboard() -> None:
         recent_revisions = selected_silver.sort_values(
             ["event_time", "partition", "offset"],
             ascending=[False, False, False],
-        ).head(50)
+        ).head(50).copy()
+
+        # Build links using each row's wiki so IDs open on the right Wikipedia.
+        recent_revisions["revision_old_link"] = [
+            revision_url(wiki, revision_id)
+            for wiki, revision_id in zip(
+                recent_revisions["wiki"],
+                recent_revisions["revision_old"],
+                strict=True,
+            )
+        ]
+        recent_revisions["revision_new_link"] = [
+            revision_url(wiki, revision_id)
+            for wiki, revision_id in zip(
+                recent_revisions["wiki"],
+                recent_revisions["revision_new"],
+                strict=True,
+            )
+        ]
 
         st.dataframe(
             recent_revisions[
@@ -717,12 +760,22 @@ def render_dashboard() -> None:
                     "length_old",
                     "length_new",
                     "size_delta_bytes",
-                    "revision_old",
-                    "revision_new",
+                    "revision_old_link",
+                    "revision_new_link",
                     "is_minor",
                     "is_bot",
                 ]
             ],
+            column_config={
+                "revision_old_link": st.column_config.LinkColumn(
+                    "Old revision",
+                    display_text=r".*oldid=(\d+)",
+                ),
+                "revision_new_link": st.column_config.LinkColumn(
+                    "New revision",
+                    display_text=r".*oldid=(\d+)",
+                ),
+            },
             hide_index=True,
             width="stretch",
         )
