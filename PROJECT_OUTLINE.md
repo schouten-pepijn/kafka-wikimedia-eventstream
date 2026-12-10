@@ -1,6 +1,6 @@
 # Wikipedia Kafka Streaming Lab — Project Outline
 
-- **Status date:** 2026-12-09
+- **Status date:** 2026-12-10
 - **POC status:** Complete; remaining work is optional extension work.
 - **Project type:** Local, hands-on data engineering learning project
 - **Cloud cost target:** €0. Docker, Python packages, Spark connector artifacts, and the optional live Wikimedia feed require internet access.
@@ -66,6 +66,7 @@ flowchart LR
     L --> G[Gold Delta: minute-level counts]
     B --> R[Named replay output]
     G --> D[Read-only Streamlit dashboard]
+    L --> D
     K -. Kafka watermark query .-> D
     KL -. Kafka watermark query .-> D
 ```
@@ -84,7 +85,7 @@ The demo and live modes use separate Kafka topics and local data roots. The stre
 | Processing | PySpark 4.0.1 and Java 17 | Checkpointed stream processing and transformations |
 | Kafka connector | Spark Kafka connector 4.0.1 for Scala 2.13 | Spark's Kafka source integration |
 | Storage | Delta Lake 4.0.0 on local disk | Bronze, Silver, and Gold tables |
-| Dashboard | Streamlit, pandas, and `deltalake` | Filter and explore Gold activity, show pipeline health; refresh fragment every 5 seconds with Gold reads cached for up to 10 seconds |
+| Dashboard | Streamlit, pandas, and `deltalake` | Explore Gold activity and event-level Silver revisions/size changes, show pipeline health; refresh fragment every 5 seconds with Gold and Silver reads cached for up to 10 seconds |
 | Local runtime | Docker Compose and Dev Containers | Run Kafka and develop in a consistent environment |
 | Task runner | Task 3.53.1 and `Taskfile.yml` | Repeatable shortcuts for setup, Kafka, demo, Spark, dashboard, and progress tasks |
 | Tests | pytest | Producer retry, event-handling, and cursor behavior |
@@ -113,7 +114,7 @@ Repeated deliveries can therefore appear as separate Bronze rows at separate Kaf
 
 One row represents one accepted canonical event. The current columns include:
 
-`event_id`, `event_time`, `wiki`, `title`, `change_type`, nullable `namespace`, `is_bot`, `received_at`, `topic`, `partition`, and `offset`.
+`event_id`, `event_time`, `wiki`, `title`, `change_type`, nullable `namespace`, `is_bot`, nullable `length_old`, `length_new`, `revision_old`, `revision_new`, `is_minor`, `size_delta_bytes`, `received_at`, `topic`, `partition`, and `offset`.
 
 The normalizer:
 
@@ -122,6 +123,7 @@ The normalizer:
 - Prefers `meta.id` for the event ID; when absent, it constructs an ID such as `rc:nlwiki:3004` from the wiki and numeric event ID.
 - Keeps the configured wikis (`enwiki`, `nlwiki`) and change types (`edit`, `new`), excludes canary events, and requires an ID, time, and nonblank title.
 - Defaults a missing `bot` value to `false`.
+- Preserves missing `minor`, size, and revision fields as null. It calculates `size_delta_bytes` only for an edit with both lengths, as `length_new - length_old`; a page creation keeps its initial `length_new` and has no edit-size delta.
 - Resolves duplicate IDs in a batch deterministically by keeping the lowest partition and then lowest offset.
 - Uses a Delta merge keyed by `event_id` so a previously stored event is not inserted again.
 
@@ -176,7 +178,7 @@ Local event data, cursor files, checkpoints, Delta tables, and local implementat
 | `tests/test_producer.py` | pytest checks for retry rules, SSE event handling, and cursor recovery behavior |
 | `tests/test_process.py` | Local Spark tests for normalization, Gold aggregation, and repeatable Bronze replay |
 | `pyproject.toml`, `uv.lock` | Python constraints, dependency groups, and locked dependencies |
-| `dashboard.py` | Read-only Gold activity, Spark freshness, and approximate Kafka backlog dashboard |
+| `dashboard.py` | Read-only Gold activity, Silver revision/size views, Spark freshness, and approximate Kafka backlog dashboard |
 | `Dockerfile` | Producer, Spark, Dev Container, and dashboard build targets |
 | `compose.yaml` | Kafka, development, and dashboard services. Task shortcuts run the producer on the host and Spark/fixtures through the Compose `dev` service. |
 | `Taskfile.yml` | Repeatable one-line setup, test, Kafka, demo, Spark, replay, dashboard, and progress commands |
@@ -206,7 +208,7 @@ Local event data, cursor files, checkpoints, Delta tables, and local implementat
 - An isolated Spark run over the demo stream: 8 Bronze rows, 5 unique Silver events, and 4 Gold groups with 5 total changes and 1 bot change.
 - A late-event check that updated the affected Gold bucket in its original UTC minute.
 - Repeated Silver and Gold writes that preserved the same final counts.
-- `dashboard.py` reads the Gold Delta table, `progress.json`, and Kafka retained offset bounds. Page-scope choices are Articles, Talk pages, Other pages, and All captured pages; users can also filter by wiki and choose a time range from the last hour through all available dates. The dashboard shows filtered change/page/edit/creation/bot metrics, a UTC minute chart, a namespace-labelled top-pages table, freshness metrics, approximate retained backlog, and offsets below Kafka's low watermark. The page fragment reruns every 5 seconds; Gold reads are cached for up to 10 seconds.
+- `dashboard.py` reads the Gold Delta table, enriched event-level Silver, `progress.json`, and Kafka retained offset bounds. Page-scope choices are Articles, Talk pages, Other pages, and All captured pages; users can also filter by wiki and choose a time range from the last hour through all available dates. It shows filtered activity metrics, a UTC minute chart, namespace-labelled top pages, and health signals. The extension adds a recent 50-event revisions table and a signed size-change distribution using all filtered edits with known deltas; Gold and Silver reads are cached for up to 10 seconds. The dashboard fragment reruns every 5 seconds.
 - All available dates means all events currently present in Gold; it does not guarantee complete history. The dashboard shows the observed Gold time span and explains that gaps may exist. Zero-valued chart minutes mean no captured changes and can include capture gaps. Custom namespace IDs display numerically unless a wiki-specific label is configured. The Kafka backlog remains an estimate from retained offset bounds and Spark progress, not consumer-group lag.
 - The demo-only `FAIL_AFTER_BRONZE=1` recovery exercise passed: batch 5 failed after Bronze committed while progress stayed at next offset 10/batch 4; retry with the same checkpoint advanced to next offset 11/batch 5. The `demo-f` event appeared once in Bronze, Silver, and Gold. A fresh Bronze replay matched streaming Silver and Gold with zero differences.
 - The dashboard Docker image was built and run through Compose, and the user opened it at `http://localhost:8501`. The user confirmed live top-page rows and ongoing refresh. In one five-minute measurement, approximate backlog fell from 520 to 306 and newest-event age improved from about 4m49s to 2m36s. In a later nearly seven-minute one-partition trial, backlog fell from 347 to 320. After restoring two shuffle partitions, Kafka advanced 992 offsets and Spark advanced 1,430 over 8m20s; backlog fell from 851 to 413 and newest-event age from about 7m19s to 3m14s. These samples show net catch-up, not a sustained performance guarantee.
@@ -317,7 +319,7 @@ The live producer, Kafka, Spark, and dashboard have already been observed togeth
 The POC is complete. The article activity explorer is already implemented. If extending the project, the recommended order is:
 
 1. **Daily pageviews for a watchlist.** Join one small, cached daily pageviews dataset to captured edit counts by wiki, normalized page title, and UTC date. This adds reader attention while keeping the new source separate from the live producer.
-2. **Edit size and revision drill-down.** Extract the old/new length and revision fields already present in captured payloads; show size deltas, revision links, and minor-edit status while preserving missing values.
+2. **Edit size and revision drill-down — first pass implemented.** Silver retains old/new lengths, old/new revision IDs, nullable minor status, and signed edit-size deltas. The live Silver and Gold tables were rebuilt from Bronze and promoted with backups; the checkpoint was preserved and Spark resumed. The dashboard shows filtered recent events, clickable old/new revision links for English and Dutch Wikipedia, and a signed size-change distribution. The user confirmed the revision links work and previously confirmed the chart heading in Compose. Optional refinements: add dedicated page/minor filters and verify or rebuild demo data if its Silver schema predates these fields.
 3. **Pipeline health history.** Persist successful batch timings and offset estimates, then chart backlog and processing/source-to-Bronze delays with timestamp coverage. Existing counters provide a starting point.
 4. **Trending pages and editing bursts.** Compare a page's recent 15-minute activity with its earlier rate, with minimum-volume and history-coverage labels.
 5. **Page metadata and Wikidata IDs.** Resolve redirects and stable page/QID mappings through a cached MediaWiki API lookup to compare the same subject across wikis.
@@ -325,6 +327,8 @@ The POC is complete. The article activity explorer is already implemented. If ex
 7. **Page lifecycle events.** Capture deletion/restoration or other selected log events in a separate schema and dataset; define how these relate to edit counts before combining them.
 
 This order prioritizes a useful new analysis, then fields already retained in Bronze, then history-dependent or broader ingestion changes. It is a recommendation, not a commitment or a prerequisite for the completed POC.
+
+**Extension 2 evidence (2026-12-10).** A replay of live Bronze produced 157,658 Bronze records, 157,643 Silver events, and 153,011 Gold groups. Of the Silver events, 153,103 were edits with both lengths; 4,540 were page creations with an initial new length. The live candidate was compared with the old tables: all 157,081 old Silver rows were present, and the 562 additional rows were Kafka offsets 157,096–157,657, immediately after the saved next offset. The enriched candidate was promoted with pre-cutover backups. Spark resumed from the existing checkpoint, replayed those 562 records idempotently, processed further live batches, and the progress snapshot advanced to next offset 165,818 at batch 244. The user confirmed the revision table and size distribution, the renamed chart heading, and clickable old/new revision links after rebuilding the dashboard. This evidence is a local snapshot, not a completeness or sustained performance guarantee.
 
 ## 15. Optional technical experiments
 
