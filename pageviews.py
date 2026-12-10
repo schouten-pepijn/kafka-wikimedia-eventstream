@@ -1,12 +1,12 @@
 import json
 import logging
 import os
-from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
 import httpx
+from pageviews_snapshot import PageviewRecord
 
 LOGGER = logging.getLogger(__name__)
 WIKI_PROJECTS = {
@@ -23,17 +23,6 @@ WIKI_API_URLS = {
     "enwiki": "https://en.wikipedia.org/w/api.php",
     "nlwiki": "https://nl.wikipedia.org/w/api.php",
 }
-
-
-@dataclass(frozen=True)
-class PageviewRecord:
-    """One subject's pageview count for one wiki and UTC day."""
-
-    subject_key: str
-    wiki: str
-    title: str
-    pageview_date: date
-    views: int
 
 
 class AmbiguousPageviewsResponseError(RuntimeError):
@@ -114,9 +103,8 @@ def fetch_daily_pageviews(
 ) -> list[PageviewRecord]:
     """Fetch daily counts over an inclusive range, filling omitted dates with zero.
 
-    AQS omits zero-view days from successful time-series responses. Its 404
-    response is ambiguous between zero views and data not being loaded, so that
-    A 404 or empty time series raises
+    AQS omits zero-view days from successful time-series responses. A 404 or
+    empty time series is ambiguous, so it raises
     :class:`AmbiguousPageviewsResponseError` instead of being treated as zero.
     """
     project = WIKI_PROJECTS.get(wiki)
