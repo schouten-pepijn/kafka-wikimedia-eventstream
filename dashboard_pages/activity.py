@@ -1,9 +1,14 @@
 """Activity filters, summary metrics, and Gold activity charts."""
 
+import logging
 from dataclasses import dataclass
 
 import pandas as pd
 import streamlit as st
+
+from dashboard_data import read_gold
+
+LOGGER = logging.getLogger(__name__)
 
 TIME_RANGES_HOURS: dict[str, int | None] = {
     "Last hour": 1,
@@ -16,7 +21,7 @@ TIME_RANGES_HOURS: dict[str, int | None] = {
 
 @dataclass(frozen=True)
 class ActivitySelection:
-    """Filters chosen on Activity, returned for the existing explorer section."""
+    """Filters used to scope Gold summaries and corresponding Silver rows."""
 
     page_scope: str
     selected_wiki: str
@@ -27,21 +32,41 @@ class ActivitySelection:
 
 
 def render_activity(gold: pd.DataFrame) -> ActivitySelection:
-    """Render Activity filters and Gold charts, returning the selected filters."""
+    """Render Activity filters and Gold charts, returning the selection."""
+    selection = render_activity_filters(gold, key_prefix="activity")
+    if selection.selected_gold.empty:
+        st.info("No Gold activity matches these filters.")
+    else:
+        render_activity_summary(selection.selected_gold, selection.selected_range)
+    return selection
+
+
+def render_activity_filters(
+    gold: pd.DataFrame,
+    *,
+    key_prefix: str,
+) -> ActivitySelection:
+    """Render shared page, wiki, and time filters and select matching Gold rows.
+
+    ``key_prefix`` gives each page stable, independent Streamlit widget keys.
+    """
     filters = st.columns(3)
     page_scope = filters[0].selectbox(
         "Page scope",
         options=["Articles", "Talk pages", "Other pages", "All captured pages"],
+        key=f"{key_prefix}_page_scope",
     )
     available_wikis = sorted(gold["wiki"].dropna().unique().tolist())
     selected_wiki = filters[1].selectbox(
         "Wiki",
         options=["All wikis", *available_wikis],
+        key=f"{key_prefix}_wiki",
     )
     selected_range = filters[2].selectbox(
         "Event time range",
         options=list(TIME_RANGES_HOURS),
         index=2,
+        key=f"{key_prefix}_event_time_range",
     )
 
     selected, cutoff, window_hours = filter_gold(
@@ -63,11 +88,6 @@ def render_activity(gold: pd.DataFrame) -> ActivitySelection:
         "at most every 10 seconds."
     )
 
-    if selected.empty:
-        st.info("No Gold activity matches these filters.")
-    else:
-        render_activity_summary(selected, selected_range)
-
     return ActivitySelection(
         page_scope=page_scope,
         selected_wiki=selected_wiki,
@@ -76,6 +96,25 @@ def render_activity(gold: pd.DataFrame) -> ActivitySelection:
         cutoff=cutoff,
         selected_gold=selected,
     )
+
+
+def render_activity_page() -> None:
+    """Read and render the Activity page."""
+    st.title("Activity")
+    try:
+        gold = read_gold()
+    except Exception:
+        # Delta reads are an application boundary; keep the page usable and log
+        # the traceback so a developer can diagnose the underlying failure.
+        LOGGER.exception("Could not read the Gold Delta table for Activity")
+        st.error("Could not read Gold data. Check the application logs.")
+        return
+
+    if gold.empty:
+        st.info("Waiting for Spark to write Gold data.")
+        return
+
+    render_activity(gold)
 
 
 def filter_gold(
