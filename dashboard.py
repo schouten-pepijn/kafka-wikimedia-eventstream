@@ -7,13 +7,15 @@ import streamlit as st
 
 from config import TOPIC
 from dashboard_pages.activity import render_activity_page
+from dashboard_pages.lifecycle_view import render_lifecycle_page
 from dashboard_pages.page_explorer import render_page_explorer_page
 from dashboard_pages.pipeline_health import render_pipeline_health_page
 
-REFRESH_SECONDS = 5
+REFRESH_SECONDS = 10
 
 # Page configuration must be set before the page writes any Streamlit elements.
 st.set_page_config(page_title="Wikipedia Kafka Lab", layout="wide")
+
 
 def refreshed_page(page_renderer: Callable[[], None]) -> Callable[[], None]:
     """Refresh one page's content without rerunning the navigation frame."""
@@ -28,6 +30,8 @@ def refreshed_page(page_renderer: Callable[[], None]) -> Callable[[], None]:
 activity_page = refreshed_page(render_activity_page)
 page_explorer_page = refreshed_page(render_page_explorer_page)
 pipeline_health_page = refreshed_page(render_pipeline_health_page)
+lifecycle_page = refreshed_page(render_lifecycle_page)
+
 
 pages = [
     st.Page(
@@ -42,6 +46,7 @@ pages = [
         title="Pipeline health",
         icon=":material/health_and_safety:",
     ),
+    st.Page(lifecycle_page, title="Lifecycle", icon=":material/history:"),
 ]
 current_page = st.navigation(pages)
 

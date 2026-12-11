@@ -1,0 +1,180 @@
+"""Show captured edits around a selected lifecycle action."""
+
+import logging
+
+import pandas as pd
+import streamlit as st
+
+from dashboard_data import read_gold, read_lifecycle_snapshot
+from dashboard_pages.lifecycle_timeline import select_page_timeline
+
+LOGGER = logging.getLogger(__name__)
+
+
+def render_lifecycle_page() -> None:
+    """Display lifecycle actions beside Gold edit activity for one page."""
+    st.title("Page lifecycle")
+    st.caption(
+        "Lifecycle samples are limited Action API captures. "
+        "They provide context, not a complete history."
+    )
+
+    try:
+        snapshot = read_lifecycle_snapshot()
+        gold = read_gold()
+    except Exception:
+        LOGGER.exception("Could not load lifecycle or Gold data")
+        st.error("Could not load lifecycle data. Check the application logs.")
+        return
+
+    if snapshot is None:
+        st.info("No lifecycle sample is available yet.")
+        return
+
+    raw_events = snapshot.get("normalized_events")
+    if not isinstance(raw_events, list) or not raw_events:
+        st.info("The saved lifecycle sample contains no events.")
+        return
+
+    events = pd.DataFrame(raw_events)
+    article_events = events.loc[events["namespace"] == 0].copy()
+    if article_events.empty:
+        st.info("The sample contains no article-namespace lifecycle events.")
+        return
+
+    article_events["event_time"] = pd.to_datetime(
+        article_events["event_time"],
+        utc=True,
+        errors="raise",
+    )
+    article_events = article_events.sort_values(
+        ["event_time", "title"],
+        ascending=[False, True],
+    ).reset_index(drop=True)
+
+    wikis = sorted(article_events["wiki"].dropna().unique().tolist())
+    selected_wiki = st.selectbox("Wiki", wikis)
+    wiki_events = article_events.loc[article_events["wiki"] == selected_wiki]
+
+    def event_label(index: int) -> str:
+        event = wiki_events.iloc[index]
+        return (
+            f"{event['event_time']:%Y-%m-%d %H:%M UTC} · "
+            f"{event['action']} · {event['title']}"
+        )
+
+    selected_index = st.selectbox(
+        "Lifecycle event",
+        options=list(range(len(wiki_events))),
+        format_func=event_label,
+    )
+    selected_event = wiki_events.iloc[selected_index]
+    title = str(selected_event["title"])
+    event_time = selected_event["event_time"]
+
+    context_minutes = st.selectbox(
+        "Minutes before and after the event",
+        options=[15, 30, 60],
+        index=1,
+    )
+    start = event_time - pd.Timedelta(minutes=context_minutes)
+    end = event_time + pd.Timedelta(minutes=context_minutes)
+
+    selected_gold, selected_events = select_page_timeline(
+        gold=gold,
+        lifecycle_events=events,
+        wiki=selected_wiki,
+        title=title,
+        start=start,
+        end=end,
+    )
+
+    st.subheader(title)
+    st.caption(
+        f"Showing {start:%Y-%m-%d %H:%M} to {end:%H:%M} UTC. "
+        f"Lifecycle sample fetched at {snapshot.get('fetched_at', 'unknown time')}."
+    )
+
+    if selected_gold.empty:
+        st.info("No captured Gold edits for this page in the selected time window.")
+    else:
+        # Gold has one row per change type and minute; combine them for the chart.
+        edits_by_minute = (
+            selected_gold.groupby("minute_utc", as_index=False)["changes"]
+            .sum()
+            .sort_values("minute_utc")
+        )
+        edits_by_minute["minute_utc"] = edits_by_minute["minute_utc"].dt.strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+
+        chart_events = selected_events[
+            ["event_time", "action", "title", "target_title"]
+        ].copy()
+        chart_events["event_time"] = chart_events["event_time"].dt.strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+        chart_events["target_title"] = chart_events["target_title"].fillna("")
+
+        chart_spec = {
+            "layer": [
+                {
+                    "data": {"values": edits_by_minute.to_dict("records")},
+                    "mark": {"type": "bar", "color": "#4C78A8"},
+                    "encoding": {
+                        "x": {
+                            "field": "minute_utc",
+                            "type": "temporal",
+                            "axis": {"title": "Time (UTC)", "format": "%H:%M"},
+                        },
+                        "y": {
+                            "field": "changes",
+                            "type": "quantitative",
+                            "axis": {"title": "Captured edits"},
+                        },
+                        "tooltip": [
+                            {
+                                "field": "minute_utc",
+                                "type": "temporal",
+                                "title": "Minute (UTC)",
+                            },
+                            {
+                                "field": "changes",
+                                "type": "quantitative",
+                                "title": "Edits",
+                            },
+                        ],
+                    },
+                },
+                {
+                    "data": {"values": chart_events.to_dict("records")},
+                    "mark": {
+                        "type": "rule",
+                        "color": "#E45756",
+                        "strokeDash": [4, 4],
+                    },
+                    "encoding": {
+                        "x": {"field": "event_time", "type": "temporal"},
+                        "tooltip": [
+                            {
+                                "field": "event_time",
+                                "type": "temporal",
+                                "title": "Lifecycle time (UTC)",
+                            },
+                            {"field": "action", "type": "nominal"},
+                            {"field": "title", "type": "nominal"},
+                            {"field": "target_title", "type": "nominal"},
+                        ],
+                    },
+                },
+            ]
+        }
+        st.vega_lite_chart(chart_spec, width="stretch")
+
+    if not selected_events.empty:
+        st.subheader("Lifecycle events in this window")
+        st.dataframe(
+            selected_events[["event_time", "action", "title", "target_title"]],
+            hide_index=True,
+            width="stretch",
+        )
