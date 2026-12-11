@@ -1,0 +1,73 @@
+"""Define the completed UTC minute windows used to find editing bursts."""
+
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+import pandas as pd
+
+PAGE_KEYS = ["wiki", "namespace", "title"]
+RECENT_WINDOW_MINUTES = 15
+BASELINE_WINDOW_MINUTES = 45
+
+
+@dataclass(frozen=True)
+class TrendWindows:
+    """Time ranges for recent activity and its earlier comparison period."""
+
+    baseline_start: datetime
+    baseline_end: datetime
+    recent_start: datetime
+    recent_end: datetime
+
+
+def build_trend_windows(now: datetime) -> TrendWindows:
+    """Build UTC comparison windows ending at the current complete minute.
+
+    Both ranges include their start and exclude their end. ``now`` must include
+    a timezone so the result does not depend on the machine's local timezone.
+    """
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must include a timezone")
+
+    now_utc = now.astimezone(UTC)
+    recent_end = now_utc.replace(second=0, microsecond=0)
+    recent_start = recent_end - timedelta(minutes=RECENT_WINDOW_MINUTES)
+    baseline_end = recent_start
+    baseline_start = baseline_end - timedelta(minutes=BASELINE_WINDOW_MINUTES)
+
+    return TrendWindows(
+        baseline_start=baseline_start,
+        baseline_end=baseline_end,
+        recent_start=recent_start,
+        recent_end=recent_end,
+    )
+
+
+def count_page_changes(
+    gold: pd.DataFrame,
+    windows: TrendWindows,
+) -> pd.DataFrame:
+    """Count each page's changes in the baseline and recent windows."""
+    recent_mask = (gold["minute_utc"] >= windows.recent_start) & (
+        gold["minute_utc"] < windows.recent_end
+    )
+    baseline_mask = (gold["minute_utc"] >= windows.baseline_start) & (
+        gold["minute_utc"] < windows.baseline_end
+    )
+
+    recent_counts = (
+        gold.loc[recent_mask]
+        .groupby(PAGE_KEYS, dropna=False)["changes"]
+        .sum()
+        .rename("recent_changes")
+    )
+    baseline_counts = (
+        gold.loc[baseline_mask]
+        .groupby(PAGE_KEYS, dropna=False)["changes"]
+        .sum()
+        .rename("baseline_changes")
+    )
+
+    counts = pd.concat([recent_counts, baseline_counts], axis=1).fillna(0)
+    counts = counts.astype({"recent_changes": "int64", "baseline_changes": "int64"})
+    return counts.reset_index()
