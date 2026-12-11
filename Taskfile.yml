@@ -17,6 +17,21 @@ tasks:
     cmds:
       - uv lock --check
 
+  version:patch:
+    desc: Bump the patch version and update the lockfile
+    cmds:
+      - uv version --bump patch --no-sync
+
+  version:minor:
+    desc: Bump the minor version and update the lockfile
+    cmds:
+      - uv version --bump minor --no-sync
+
+  version:major:
+    desc: Bump the major version and update the lockfile
+    cmds:
+      - uv version --bump major --no-sync
+
   test:
     desc: Run the producer pytest suite
     cmds:
