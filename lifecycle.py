@@ -12,6 +12,7 @@ API_URL = "https://en.wikipedia.org/w/api.php"
 def fetch_log_sample(
     client: httpx.Client,
     log_type: str,
+    action: str | None = None,
 ) -> list[dict[str, object]]:
     """Fetch up to five recent events for one MediaWiki log type."""
     if log_type not in {"move", "protect", "delete"}:
@@ -20,22 +21,24 @@ def fetch_log_sample(
     end = datetime.now(UTC)
     start = end - timedelta(days=1)
 
-    response = client.get(
-        API_URL,
-        params={
-            "action": "query",
-            "list": "logevents",
-            "format": "json",
-            "formatversion": 2,
-            "letype": log_type,
-            "leprop": "ids|title|type|timestamp|details",
-            "lelimit": 5,
-            "ledir": "older",
-            "lestart": end.isoformat(),
-            "leend": start.isoformat(),
-            "maxlag": 5,
-        },
-    )
+    params: dict[str, str | int] = {
+        "action": "query",
+        "list": "logevents",
+        "format": "json",
+        "formatversion": 2,
+        "letype": log_type,
+        "leprop": "ids|title|type|timestamp|details",
+        "lelimit": 5,
+        "ledir": "older",
+        "lestart": end.isoformat(),
+        "leend": start.isoformat(),
+        "maxlag": 5,
+    }
+
+    if action is not None:
+        params["leaction"] = action
+
+    response = client.get(API_URL, params=params)
     response.raise_for_status()
 
     payload = response.json()
@@ -76,6 +79,11 @@ def main() -> None:
 
             print(f"\n{log_type}: returned {len(events)} events")
             print(json.dumps(events, indent=2, ensure_ascii=False))
+
+        restore_events = fetch_log_sample(client, "delete", "delete/restore")
+
+        print(f"\nrestore: returned {len(restore_events)} events")
+        print(json.dumps(restore_events, indent=2, ensure_ascii=False))
 
 
 if __name__ == "__main__":
