@@ -1,8 +1,13 @@
 from datetime import UTC, datetime, timedelta, timezone
 
+import pandas as pd
 import pytest
 
-from dashboard_pages.trending import build_trend_windows
+from dashboard_pages.trending import (
+    build_trend_windows,
+    count_page_changes,
+    score_page_changes,
+)
 
 
 def test_build_trend_windows_uses_complete_utc_minutes() -> None:
@@ -35,3 +40,58 @@ def test_build_trend_windows_rejects_naive_datetime() -> None:
 
     with pytest.raises(ValueError, match="timezone"):
         build_trend_windows(naive_datetime)
+
+
+def test_count_page_changes_uses_boundaries_and_combines_change_types() -> None:
+    windows = build_trend_windows(datetime(2026, 12, 11, 13, 6, 42, tzinfo=UTC))
+    gold = pd.DataFrame(
+        [
+            # Included: baseline start.
+            ("2026-12-11T12:06:00Z", "edit", 2),
+            # Included: just before baseline end.
+            ("2026-12-11T12:50:00Z", "edit", 3),
+            # Excluded from baseline; included in recent.
+            ("2026-12-11T12:51:00Z", "new", 1),
+            ("2026-12-11T13:05:00Z", "edit", 2),
+            # Excluded: recent end.
+            ("2026-12-11T13:06:00Z", "edit", 99),
+        ],
+        columns=pd.Index(["minute_utc", "change_type", "changes"]),
+    )
+    gold["minute_utc"] = pd.to_datetime(gold["minute_utc"], utc=True)
+    gold["wiki"] = "enwiki"
+    gold["namespace"] = 0
+    gold["title"] = "Example page"
+
+    result = count_page_changes(gold, windows)
+
+    assert len(result) == 1
+    assert result.loc[0, "baseline_changes"] == 5
+    assert result.loc[0, "recent_changes"] == 3
+
+
+def test_score_page_changes_labels_trending_and_new_activity() -> None:
+    page_counts = pd.DataFrame(
+        [
+            ("enwiki", 0, "New page activity", 5, 0),
+            ("enwiki", 0, "Trending page", 6, 9),  # 6 vs 3 average: exactly 2x
+            ("enwiki", 0, "Below trend threshold", 5, 9),
+        ],
+        columns=pd.Index(
+            [
+                "wiki",
+                "namespace",
+                "title",
+                "recent_changes",
+                "baseline_changes",
+            ]
+        ),
+    )
+
+    result = score_page_changes(page_counts)
+
+    assert result[["title", "trend_label"]].values.tolist() == [
+        ["Trending page", "Trending"],
+        ["New page activity", "New activity"],
+    ]
+    assert result["rate_multiple"].isna().tolist() == [False, True]

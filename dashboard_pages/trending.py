@@ -8,6 +8,9 @@ import pandas as pd
 PAGE_KEYS = ["wiki", "namespace", "title"]
 RECENT_WINDOW_MINUTES = 15
 BASELINE_WINDOW_MINUTES = 45
+MIN_RECENT_CHANGES = 5
+TREND_MULTIPLIER = 2.0
+BASELINE_INTERVALS = BASELINE_WINDOW_MINUTES / RECENT_WINDOW_MINUTES
 
 
 @dataclass(frozen=True)
@@ -71,3 +74,35 @@ def count_page_changes(
     counts = pd.concat([recent_counts, baseline_counts], axis=1).fillna(0)
     counts = counts.astype({"recent_changes": "int64", "baseline_changes": "int64"})
     return counts.reset_index()
+
+
+def score_page_changes(page_counts: pd.DataFrame) -> pd.DataFrame:
+    """Return pages with enough recent volume to qualify as trends or new activity."""
+    scored = page_counts.copy()
+    scored["baseline_15m_average"] = scored["baseline_changes"] / BASELINE_INTERVALS
+
+    enough_recent_activity = scored["recent_changes"] >= MIN_RECENT_CHANGES
+    new_activity = enough_recent_activity & (scored["baseline_changes"] == 0)
+    trending = (
+        enough_recent_activity
+        & (scored["baseline_changes"] > 0)
+        & (
+            scored["recent_changes"]
+            >= scored["baseline_15m_average"] * TREND_MULTIPLIER
+        )
+    )
+
+    candidates = scored.loc[new_activity | trending].copy()
+    candidates["trend_label"] = "Trending"
+    candidates.loc[new_activity, "trend_label"] = "New activity"
+
+    # A multiplier has no meaning when the baseline is zero.
+    candidates["rate_multiple"] = (
+        candidates["recent_changes"] / candidates["baseline_15m_average"]
+    )
+    candidates.loc[new_activity, "rate_multiple"] = float("nan")
+
+    return candidates.sort_values(
+        ["recent_changes", "wiki", "namespace", "title"],
+        ascending=[False, True, True, True],
+    )
