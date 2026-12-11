@@ -98,7 +98,7 @@ def normalize_log_event(event: dict[str, object], wiki: str) -> dict[str, object
         "event_id": f"{wiki}:log:{log_id}",
         "wiki": wiki,
         "log_id": log_id,
-        "event_time": event_time.astimezone(UTC),
+        "event_time": event_time.astimezone(UTC).isoformat(),
         "log_type": event.get("type"),
         "action": event.get("action"),
         "namespace": event.get("ns"),
@@ -142,6 +142,34 @@ def normalize_sample_events(
     return normalized_events
 
 
+def normalize_snapshot_events(
+    snapshot: dict[str, object],
+) -> list[dict[str, object]]:
+    """Normalize events across every log type in a saved snapshot."""
+    wiki = snapshot.get("wiki")
+    if not isinstance(wiki, str):
+        raise TypeError("Lifecycle snapshot is missing its wiki")
+
+    samples = snapshot.get("samples")
+    if not isinstance(samples, dict):
+        raise TypeError("Lifecycle snapshot is missing its samples")
+
+    normalized_events = []
+    for sample_name, sample in samples.items():
+        if not isinstance(sample_name, str) or not isinstance(sample, dict):
+            raise TypeError("Lifecycle snapshot contains an invalid sample")
+
+        for event in normalize_sample_events(sample, wiki):
+            normalized_events.append(
+                {
+                    **event,
+                    "sample_name": sample_name,
+                }
+            )
+
+    return normalized_events
+
+
 def main() -> None:
     """Fetch bounded lifecycle samples and save their raw responses."""
     user_agent = os.environ.get("WIKI_USER_AGENT", "").strip()
@@ -180,6 +208,8 @@ def main() -> None:
         "sample_limit_per_request": 5,
         "samples": samples,
     }
+
+    snapshot["normalized_events"] = normalize_snapshot_events(snapshot)
 
     output_dir = Path("data") / "lifecycle"
     output_dir.mkdir(parents=True, exist_ok=True)

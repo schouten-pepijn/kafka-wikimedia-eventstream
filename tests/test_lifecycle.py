@@ -2,7 +2,48 @@ from datetime import UTC, datetime
 
 import httpx
 
-from lifecycle import fetch_log_sample, normalize_log_event, normalize_sample_events
+from lifecycle import (
+    fetch_log_sample,
+    normalize_log_event,
+    normalize_sample_events,
+    normalize_snapshot_events,
+)
+
+
+def test_normalize_snapshot_events_combines_samples() -> None:
+    move_event: dict[str, object] = {
+        "logid": 123,
+        "type": "move",
+        "action": "move",
+        "timestamp": "2026-12-11T22:07:37Z",
+        "params": {"target_title": "New title"},
+    }
+    restore_event: dict[str, object] = {
+        "logid": 456,
+        "type": "delete",
+        "action": "restore",
+        "timestamp": "2026-12-11T22:08:37Z",
+        "params": {"count": {"revisions": 3, "files": 0}},
+    }
+    snapshot: dict[str, object] = {
+        "wiki": "enwiki",
+        "samples": {
+            "move": {
+                "response": {"query": {"logevents": [move_event]}},
+            },
+            "restore": {
+                "response": {"query": {"logevents": [restore_event]}},
+            },
+        },
+    }
+
+    events = normalize_snapshot_events(snapshot)
+
+    assert len(events) == 2
+    assert events[0]["sample_name"] == "move"
+    assert events[0]["action"] == "move"
+    assert events[1]["sample_name"] == "restore"
+    assert events[1]["action"] == "restore"
 
 
 def test_normalize_sample_events_handles_multiple_event_types() -> None:
@@ -60,7 +101,7 @@ def test_normalize_log_event_preserves_move_details() -> None:
     normalized = normalize_log_event(raw_event, wiki="enwiki")
 
     assert normalized["event_id"] == "enwiki:log:123"
-    assert normalized["event_time"] == datetime(2026, 12, 11, 22, 7, 37, tzinfo=UTC)
+    assert normalized["event_time"] == "2026-12-11T22:07:37+00:00"
     assert normalized["page_id"] == 0
     assert normalized["target_namespace"] == 0
     assert normalized["target_title"] == "Example page"
