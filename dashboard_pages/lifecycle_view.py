@@ -90,9 +90,36 @@ def render_lifecycle_page() -> None:
     )
 
     st.subheader(title)
+
+    # Show each source's observed range separately from the selected chart window.
+    sample_start = pd.to_datetime(
+        snapshot["window_start"],
+        utc=True,
+        errors="raise",
+    )
+    sample_end = pd.to_datetime(
+        snapshot["window_end"],
+        utc=True,
+        errors="raise",
+    )
+
+    if gold.empty:
+        gold_coverage = "Gold has no captured edit rows yet."
+    else:
+        gold_start = gold["minute_utc"].min()
+        gold_end = gold["minute_utc"].max()
+        gold_coverage = (
+            f"Gold rows span {gold_start:%Y-%m-%d %H:%M} "
+            f"to {gold_end:%Y-%m-%d %H:%M} UTC."
+        )
+
     st.caption(
-        f"Showing {start:%Y-%m-%d %H:%M} to {end:%H:%M} UTC. "
-        f"Lifecycle sample fetched at {snapshot.get('fetched_at', 'unknown time')}."
+        f"Chart window: {start:%Y-%m-%d %H:%M} to {end:%H:%M} UTC. "
+        f"Action API sample window: {sample_start:%Y-%m-%d %H:%M} "
+        f"to {sample_end:%Y-%m-%d %H:%M} UTC, up to "
+        f"{snapshot.get('sample_limit_per_request', 'unknown')} events per request. "
+        f"{gold_coverage} These are observed spans; either source may have gaps. "
+        f"Sample fetched at {snapshot.get('fetched_at', 'unknown time')}."
     )
 
     if selected_gold.empty:
@@ -125,6 +152,7 @@ def render_lifecycle_page() -> None:
                         "x": {
                             "field": "minute_utc",
                             "type": "temporal",
+                            "scale": {"type": "utc"},
                             "axis": {"title": "Time (UTC)", "format": "%H:%M"},
                         },
                         "y": {
@@ -154,7 +182,11 @@ def render_lifecycle_page() -> None:
                         "strokeDash": [4, 4],
                     },
                     "encoding": {
-                        "x": {"field": "event_time", "type": "temporal"},
+                        "x": {
+                            "field": "event_time",
+                            "type": "temporal",
+                            "scale": {"type": "utc"},
+                        },
                         "tooltip": [
                             {
                                 "field": "event_time",
