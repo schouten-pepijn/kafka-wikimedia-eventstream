@@ -347,7 +347,7 @@ dashboard_pages/
 Implementation steps:
 
 1. **Completed (2026-12-11):** Extract the Gold, Silver, and progress readers plus namespace/schema constants into `dashboard_data.py`; preserve their cache durations, validation, and error behavior. Import the readers from the existing dashboard and include the module in the dashboard image. Syntax compilation passed; Compose runtime verification remains in step 7.
-2. Move the current activity filters, KPIs, minute chart, and top-pages table into `dashboard_pages/activity.py`.
+2. **Implemented (2026-12-11):** Move the Activity filters, KPIs, minute chart, and top-pages table into `dashboard_pages/activity.py`. The existing dashboard calls the new renderer and reuses its selected filters for the still-integrated explorer; Compose runtime verification remains in step 7.
 3. Move the recent revision table, clickable revision links, size-change chart, and watchlist pageviews into `dashboard_pages/page_explorer.py`.
 4. Move current Spark/Kafka status and batch-history charts into `dashboard_pages/pipeline_health.py`.
 5. Make `dashboard.py` a thin entrypoint using `st.set_page_config`, `st.Page`, and `st.navigation`. Keep mode visible across pages. Share filter widgets between Activity and Page explorer only where that avoids real duplication; give shared widgets stable keys and preserve their behavior.

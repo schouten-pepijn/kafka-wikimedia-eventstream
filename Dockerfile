@@ -65,5 +65,6 @@ FROM python-base AS dashboard
 RUN uv sync --frozen --no-install-project --no-default-groups --group dashboard
 
 COPY config.py dashboard.py dashboard_data.py pageviews_analysis.py pageviews_snapshot.py ./
+COPY dashboard_pages ./dashboard_pages
 
 CMD ["streamlit", "run", "dashboard.py", "--server.address=0.0.0.0", "--server.headless=true"]
