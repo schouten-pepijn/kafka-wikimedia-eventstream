@@ -26,19 +26,17 @@ class ActivitySelection:
     page_scope: str
     selected_wiki: str
     selected_range: str
-    window_hours: int | None
     cutoff: pd.Timestamp | None
     selected_gold: pd.DataFrame
 
 
-def render_activity(gold: pd.DataFrame) -> ActivitySelection:
-    """Render Activity filters and Gold charts, returning the selection."""
+def render_activity(gold: pd.DataFrame) -> None:
+    """Render Activity filters and Gold charts."""
     selection = render_activity_filters(gold, key_prefix="activity")
     if selection.selected_gold.empty:
         st.info("No Gold activity matches these filters.")
     else:
         render_activity_summary(selection.selected_gold, selection.selected_range)
-    return selection
 
 
 def render_activity_filters(
@@ -48,28 +46,52 @@ def render_activity_filters(
 ) -> ActivitySelection:
     """Render shared page, wiki, and time filters and select matching Gold rows.
 
-    ``key_prefix`` gives each page stable, independent Streamlit widget keys.
+    Widget keys are page-specific; permanent session values survive navigation.
     """
+    defaults = {
+        "page_scope": "Articles",
+        "wiki": "All wikis",
+        "event_time_range": "Last 24 hours",
+    }
+    for name, default in defaults.items():
+        shared_key = f"shared_{name}"
+        widget_key = f"{key_prefix}_{name}"
+        if shared_key not in st.session_state:
+            st.session_state[shared_key] = default
+        st.session_state[widget_key] = st.session_state[shared_key]
+
+    def save_filter(name: str) -> None:
+        st.session_state[f"shared_{name}"] = st.session_state[f"{key_prefix}_{name}"]
+
     filters = st.columns(3)
     page_scope = filters[0].selectbox(
         "Page scope",
         options=["Articles", "Talk pages", "Other pages", "All captured pages"],
         key=f"{key_prefix}_page_scope",
+        on_change=save_filter,
+        args=("page_scope",),
     )
     available_wikis = sorted(gold["wiki"].dropna().unique().tolist())
+    if st.session_state[f"{key_prefix}_wiki"] not in ["All wikis", *available_wikis]:
+        st.session_state[f"{key_prefix}_wiki"] = "All wikis"
+        st.session_state["shared_wiki"] = "All wikis"
     selected_wiki = filters[1].selectbox(
         "Wiki",
         options=["All wikis", *available_wikis],
         key=f"{key_prefix}_wiki",
+        on_change=save_filter,
+        args=("wiki",),
     )
     selected_range = filters[2].selectbox(
         "Event time range",
         options=list(TIME_RANGES_HOURS),
         index=2,
         key=f"{key_prefix}_event_time_range",
+        on_change=save_filter,
+        args=("event_time_range",),
     )
 
-    selected, cutoff, window_hours = filter_gold(
+    selected, cutoff = filter_gold(
         gold,
         page_scope,
         selected_wiki,
@@ -85,14 +107,13 @@ def render_activity_filters(
         f"Captured Gold events span {available_start:%Y-%m-%d %H:%M} to "
         f"{available_end:%Y-%m-%d %H:%M} UTC. This range may contain gaps "
         "and does not establish complete Wikipedia coverage. Gold refreshes "
-        "at most every 10 seconds."
+        "at most every 10 seconds. Time ranges include the full starting UTC minute."
     )
 
     return ActivitySelection(
         page_scope=page_scope,
         selected_wiki=selected_wiki,
         selected_range=selected_range,
-        window_hours=window_hours,
         cutoff=cutoff,
         selected_gold=selected,
     )
@@ -122,7 +143,7 @@ def filter_gold(
     page_scope: str,
     selected_wiki: str,
     selected_range: str,
-) -> tuple[pd.DataFrame, pd.Timestamp | None, int | None]:
+) -> tuple[pd.DataFrame, pd.Timestamp | None]:
     """Apply Activity's page, wiki, and event-time filters to Gold."""
     namespace_ids = pd.to_numeric(gold["namespace"], errors="coerce")
     filtered = gold
@@ -139,12 +160,14 @@ def filter_gold(
 
     window_hours = TIME_RANGES_HOURS[selected_range]
     if window_hours is None:
-        return filtered, None, None
+        return filtered, None
 
     # Gold timestamps are UTC; compare them with a UTC cutoff.
-    cutoff = pd.Timestamp.now(tz="UTC") - pd.Timedelta(value=window_hours, unit="h")
+    cutoff = (
+        pd.Timestamp.now(tz="UTC") - pd.Timedelta(value=window_hours, unit="h")
+    ).floor("min")
     selected = filtered.loc[filtered["minute_utc"] >= cutoff]
-    return selected, cutoff, window_hours
+    return selected, cutoff
 
 
 def render_activity_summary(selected: pd.DataFrame, selected_range: str) -> None:

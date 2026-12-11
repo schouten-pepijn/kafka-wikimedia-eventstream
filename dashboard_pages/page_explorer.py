@@ -243,6 +243,11 @@ def render_page_explorer_page() -> None:
         return
 
     selection = render_activity_filters(gold, key_prefix="page_explorer")
+    if selection.selected_gold.empty:
+        st.info("No Gold activity matches these filters.")
+        render_pageviews_comparison(gold, selection.selected_wiki)
+        return
+
     try:
         silver: pd.DataFrame | None = read_silver()
     except Exception:
@@ -251,10 +256,6 @@ def render_page_explorer_page() -> None:
         silver = None
 
     selected_silver = filter_silver(silver, selection)
-    if selection.selected_gold.empty:
-        render_pageviews_comparison(gold, selection.selected_wiki)
-        return
-
     render_page_explorer(
         gold,
         selected_silver,
