@@ -118,9 +118,13 @@ def score_page_changes(page_counts: pd.DataFrame) -> pd.DataFrame:
     )
     candidates.loc[new_activity, "rate_multiple"] = float("nan")
 
-    return candidates.sort_values(
-        ["recent_changes", "wiki", "namespace", "title"],
-        ascending=[False, True, True, True],
+    # Stable single-column sorts preserve deterministic tie ordering while
+    # keeping each pandas call compatible with the project's type stubs.
+    return (
+        candidates.sort_values(by="title", kind="stable")
+        .sort_values(by="namespace", kind="stable")
+        .sort_values(by="wiki", kind="stable")
+        .sort_values(by="recent_changes", ascending=False, kind="stable")
     )
 
 

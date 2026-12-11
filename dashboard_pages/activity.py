@@ -2,11 +2,13 @@
 
 import logging
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 import pandas as pd
 import streamlit as st
 
 from dashboard_data import read_gold
+from dashboard_pages.trending import analyze_trending_pages, build_trend_windows
 
 LOGGER = logging.getLogger(__name__)
 
@@ -31,12 +33,48 @@ class ActivitySelection:
 
 
 def render_activity(gold: pd.DataFrame) -> None:
-    """Render Activity filters and Gold charts."""
+    """Render Activity filters, trends, and Gold charts."""
     selection = render_activity_filters(gold, key_prefix="activity")
+    render_trending_section(gold, selection)
+
     if selection.selected_gold.empty:
         st.info("No Gold activity matches these filters.")
     else:
         render_activity_summary(selection.selected_gold, selection.selected_range)
+
+
+def render_trending_section(
+    gold: pd.DataFrame,
+    selection: ActivitySelection,
+) -> None:
+    """Show pages with unusually high change activity in the latest 15 minutes."""
+    st.subheader("Trending pages · last 15 minutes")
+
+    # Apply the selected page scope and wiki, but let trend analysis apply its
+    # own fixed 15-minute and 45-minute time windows.
+    trend_gold, _ = filter_gold(
+        gold,
+        selection.page_scope,
+        selection.selected_wiki,
+        "All available dates",
+    )
+    windows = build_trend_windows(datetime.now(UTC))
+    analysis = analyze_trending_pages(trend_gold, windows)
+
+    st.caption(
+        "A page needs at least 5 changes in the latest 15 complete minutes. "
+        "Trending pages have at least twice their average change count from "
+        "the preceding 45 minutes. New activity means no changes were recorded "
+        "for that page in the baseline window. History checks confirm the stored "
+        "time span, but cannot detect gaps in capture."
+    )
+
+    if not analysis.history_available:
+        st.info("Trend results need Gold history reaching back at least 60 minutes.")
+    elif analysis.candidates.empty:
+        st.info("No pages meet the current trending thresholds.")
+    else:
+        st.dataframe(analysis.candidates, hide_index=True, width="stretch")
 
 
 def render_activity_filters(
@@ -145,15 +183,21 @@ def filter_gold(
     selected_range: str,
 ) -> tuple[pd.DataFrame, pd.Timestamp | None]:
     """Apply Activity's page, wiki, and event-time filters to Gold."""
-    namespace_ids = pd.to_numeric(gold["namespace"], errors="coerce")
+    # Keep namespace IDs in a pandas Series, even when the source column uses
+    # Arrow-backed storage, so the masks below have consistent Series methods.
+    namespace_ids = pd.Series(
+        pd.to_numeric(gold["namespace"], errors="coerce"),
+        index=gold.index,
+        dtype="Int64",
+    )
     filtered = gold
     if page_scope == "Articles":
         filtered = filtered.loc[namespace_ids == 0]
     elif page_scope == "Talk pages":
-        filtered = filtered.loc[namespace_ids.notna() & (namespace_ids % 2 == 1)]
+        filtered = filtered.loc[namespace_ids.notna() & namespace_ids.mod(2).eq(1)]
     elif page_scope == "Other pages":
         filtered = filtered.loc[
-            namespace_ids.notna() & (namespace_ids != 0) & (namespace_ids % 2 == 0)
+            namespace_ids.notna() & namespace_ids.ne(0) & namespace_ids.mod(2).eq(0)
         ]
     if selected_wiki != "All wikis":
         filtered = filtered.loc[filtered["wiki"] == selected_wiki]
@@ -214,10 +258,10 @@ def render_activity_summary(selected: pd.DataFrame, selected_range: str) -> None
             dropna=False,
         )["changes"]
         .sum()
-        .sort_values(
-            ["changes", "wiki", "namespace_label", "title"],
-            ascending=[False, True, True, True],
-        )
+        .sort_values(by="title", kind="stable")
+        .sort_values(by="namespace_label", kind="stable")
+        .sort_values(by="wiki", kind="stable")
+        .sort_values(by="changes", ascending=False, kind="stable")
         .head(10)
     )
     st.dataframe(top_pages, hide_index=True, width="stretch")

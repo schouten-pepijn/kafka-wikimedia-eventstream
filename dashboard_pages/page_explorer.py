@@ -69,7 +69,11 @@ def gold_activity_rows(
     watchlist_keys = {
         (record.wiki, normalize_page_title(record.title)) for record in pageview_records
     }
-    namespace_ids = pd.to_numeric(gold["namespace"], errors="coerce")
+    namespace_ids = pd.Series(
+        pd.to_numeric(gold["namespace"], errors="coerce"),
+        index=gold.index,
+        dtype="Int64",
+    )
     article_rows = gold.loc[
         (namespace_ids == 0) & gold["wiki"].notna() & gold["title"].notna()
     ].copy()
@@ -210,7 +214,9 @@ def render_pageviews_comparison(gold: pd.DataFrame, selected_wiki: str) -> None:
     st.dataframe(
         display_rows[
             ["pageview_date", "wiki", "title", "views", "captured_changes"]
-        ].sort_values(["pageview_date", "wiki"]),
+        ]
+        .sort_values(by="wiki", kind="stable")
+        .sort_values(by="pageview_date", kind="stable"),
         hide_index=True,
         width="stretch",
     )
@@ -273,16 +279,22 @@ def filter_silver(
         return None
 
     selected = silver
-    namespace_ids = pd.to_numeric(selected["namespace"], errors="coerce")
+    namespace_ids = pd.Series(
+        pd.to_numeric(selected["namespace"], errors="coerce"),
+        index=selected.index,
+        dtype="Int64",
+    )
     if selection.page_scope == "Articles":
         selected = selected.loc[namespace_ids == 0]
     elif selection.page_scope == "Talk pages":
-        selected = selected.loc[namespace_ids.notna() & (namespace_ids % 2 == 1)]
+        selected = selected.loc[
+            namespace_ids.notna() & namespace_ids.mod(2).eq(1)
+        ]
     elif selection.page_scope == "Other pages":
         selected = selected.loc[
             namespace_ids.notna()
-            & (namespace_ids != 0)
-            & (namespace_ids % 2 == 0)
+            & namespace_ids.ne(0)
+            & namespace_ids.mod(2).eq(0)
         ]
 
     if selection.selected_wiki != "All wikis":
@@ -309,10 +321,13 @@ def render_recent_revisions(
         return
 
     # Partition and offset break timestamp ties in a stable Kafka order.
-    recent_revisions = selected_silver.sort_values(
-        ["event_time", "partition", "offset"],
-        ascending=[False, False, False],
-    ).head(50).copy()
+    recent_revisions = (
+        selected_silver.sort_values(by="offset", ascending=False, kind="stable")
+        .sort_values(by="partition", ascending=False, kind="stable")
+        .sort_values(by="event_time", ascending=False, kind="stable")
+        .head(50)
+        .copy()
+    )
     recent_revisions["revision_old_link"] = [
         revision_url(wiki, revision_id)
         for wiki, revision_id in zip(

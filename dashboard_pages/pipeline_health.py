@@ -220,9 +220,15 @@ def batch_history_frames(
             errors="coerce",
         ).astype("Int64")
     if not history.empty:
-        history = history.sort_values(["recorded_at", "batch_id"])
+        history = history.sort_values(by="batch_id", kind="stable").sort_values(
+            by="recorded_at",
+            kind="stable",
+        )
     if not bronze_delays.empty:
-        bronze_delays = bronze_delays.sort_values(["recorded_at", "batch_id"])
+        bronze_delays = bronze_delays.sort_values(
+            by="batch_id",
+            kind="stable",
+        ).sort_values(by="recorded_at", kind="stable")
     return history, bronze_delays
 
 
@@ -339,8 +345,13 @@ def render_pipeline_history(progress: dict[str, object] | None) -> None:
         )
 
     if coverage_rows:
-        coverage = pd.DataFrame.from_records(coverage_rows).sort_values(
-            ["recorded_at", "batch_id", "delay", "partition"]
+        coverage = pd.DataFrame.from_records(coverage_rows)
+        coverage = coverage.sort_values(by="partition", kind="stable").sort_values(
+            by="delay",
+            kind="stable",
+        ).sort_values(by="batch_id", kind="stable").sort_values(
+            by="recorded_at",
+            kind="stable",
         )
         st.markdown("**Delay percentile sample coverage**")
         st.dataframe(
