@@ -9,8 +9,14 @@ import httpx
 API_URL = "https://en.wikipedia.org/w/api.php"
 
 
-def fetch_move_sample(client: httpx.Client) -> list[dict[str, object]]:
-    """Fetch up to five recent English Wikipedia page move events."""
+def fetch_log_sample(
+    client: httpx.Client,
+    log_type: str,
+) -> list[dict[str, object]]:
+    """Fetch up to five recent events for one MediaWiki log type."""
+    if log_type not in {"move", "protect", "delete"}:
+        raise ValueError(f"Unsupported log type: {log_type}")
+
     end = datetime.now(UTC)
     start = end - timedelta(days=1)
 
@@ -21,7 +27,7 @@ def fetch_move_sample(client: httpx.Client) -> list[dict[str, object]]:
             "list": "logevents",
             "format": "json",
             "formatversion": 2,
-            "letype": "move",
+            "letype": log_type,
             "leprop": "ids|title|type|timestamp|details",
             "lelimit": 5,
             "ledir": "older",
@@ -38,7 +44,7 @@ def fetch_move_sample(client: httpx.Client) -> list[dict[str, object]]:
 
     # The Action API can return an error inside a successful HTTP response.
     if "error" in payload:
-        raise ValueError("MediaWiki response has no query object")
+        raise RuntimeError(f"MediaWiki API error: {payload['error']}")
 
     query = payload.get("query")
     if not isinstance(query, dict):
@@ -54,7 +60,7 @@ def fetch_move_sample(client: httpx.Client) -> list[dict[str, object]]:
 
 
 def main() -> None:
-    """Fetch and print a small sample for inspection."""
+    """Fetch and print small samples for inspection."""
     user_agent = os.environ.get("WIKI_USER_AGENT", "").strip()
     if not user_agent:
         raise SystemExit(
@@ -65,10 +71,11 @@ def main() -> None:
         headers={"User-Agent": user_agent},
         timeout=httpx.Timeout(15.0, connect=5.0),
     ) as client:
-        events = fetch_move_sample(client)
+        for log_type in ("move", "protect", "delete"):
+            events = fetch_log_sample(client, log_type)
 
-    print(f"Returned {len(events)} move events")
-    print(json.dumps(events, indent=2, ensure_ascii=False))
+            print(f"\n{log_type}: returned {len(events)} events")
+            print(json.dumps(events, indent=2, ensure_ascii=False))
 
 
 if __name__ == "__main__":
