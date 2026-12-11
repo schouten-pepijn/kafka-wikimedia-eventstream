@@ -57,11 +57,17 @@ def kafka_producer() -> Producer:
     )
 
 
-def publish(producer: Producer, key: str, payload: str) -> tuple[int, int]:
+def publish(
+    producer: Producer,
+    topic: str,
+    key: str,
+    payload: str,
+) -> tuple[int, int]:
     """Publish one record and wait for Kafka's delivery result.
 
     Args:
         producer: An initialized Confluent Kafka producer.
+        topic: Kafka topic that receives this event.
         key: The Kafka key, used to route related page changes consistently.
         payload: The event JSON exactly as received from Wikimedia.
 
@@ -81,7 +87,7 @@ def publish(producer: Producer, key: str, payload: str) -> tuple[int, int]:
     received_at = datetime.now(tz=UTC).isoformat()
     # Records with the same wiki and title use the same Kafka key.
     producer.produce(
-        TOPIC,
+        topic,
         key=key.encode("utf-8"),
         value=payload.encode("utf-8"),
         headers=[("received_at", received_at.encode("utf-8"))],
@@ -159,7 +165,7 @@ def handle_sse(event: ServerSentEvent, producer: Producer) -> bool:
 
     # Valid events outside our filters are still handled, so the cursor can advance.
     if wiki in WIKIS and change_type in EDIT_TYPES and title.strip():
-        publish(producer, f"{wiki}:{title}", event.data)
+        publish(producer, TOPIC, f"{wiki}:{title}", event.data)
 
     return True
 

@@ -136,7 +136,12 @@ def test_selected_edit_is_published_and_handled(
     handled = producer.handle_sse(event, kafka_producer)
 
     assert handled is True
-    publish_mock.assert_called_once_with(kafka_producer, "enwiki:Kafka", payload)
+    publish_mock.assert_called_once_with(
+        kafka_producer,
+        producer.TOPIC,
+        "enwiki:Kafka",
+        payload,
+    )
 
 
 @pytest.mark.parametrize(
