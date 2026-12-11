@@ -115,6 +115,33 @@ def normalize_log_event(event: dict[str, object], wiki: str) -> dict[str, object
     }
 
 
+def normalize_sample_events(
+    sample: dict[str, object],
+    wiki: str,
+) -> list[dict[str, object]]:
+    """Normalize all log events from one saved API sample."""
+    response = sample.get("response")
+    if not isinstance(response, dict):
+        raise TypeError("Lifecycle sample is missing its response object")
+
+    query = response.get("query")
+    if not isinstance(query, dict):
+        raise TypeError("Lifecycle response is missing its query object")
+
+    events = query.get("logevents")
+    if not isinstance(events, list):
+        raise TypeError("Lifecycle response is missing its logevents list")
+
+    normalized_events = []
+    for event in events:
+        if not isinstance(event, dict):
+            raise TypeError("Lifecycle response contains an invalid log event")
+
+        normalized_events.append(normalize_log_event(event, wiki))
+
+    return normalized_events
+
+
 def main() -> None:
     """Fetch bounded lifecycle samples and save their raw responses."""
     user_agent = os.environ.get("WIKI_USER_AGENT", "").strip()

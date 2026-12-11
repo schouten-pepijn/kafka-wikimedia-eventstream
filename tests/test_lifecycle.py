@@ -2,7 +2,41 @@ from datetime import UTC, datetime
 
 import httpx
 
-from lifecycle import fetch_log_sample, normalize_log_event
+from lifecycle import fetch_log_sample, normalize_log_event, normalize_sample_events
+
+
+def test_normalize_sample_events_handles_multiple_event_types() -> None:
+    sample: dict[str, object] = {
+        "response": {
+            "query": {
+                "logevents": [
+                    {
+                        "logid": 123,
+                        "type": "move",
+                        "action": "move",
+                        "timestamp": "2026-12-11T22:07:37Z",
+                        "params": {"target_title": "New title"},
+                    },
+                    {
+                        "logid": 456,
+                        "type": "delete",
+                        "action": "restore",
+                        "timestamp": "2026-12-11T22:08:37Z",
+                        "params": {"count": {"revisions": 3, "files": 0}},
+                    },
+                ]
+            }
+        }
+    }
+
+    events = normalize_sample_events(sample, wiki="enwiki")
+
+    assert len(events) == 2
+    assert events[0]["event_id"] == "enwiki:log:123"
+    assert events[0]["action"] == "move"
+    assert events[1]["event_id"] == "enwiki:log:456"
+    assert events[1]["log_type"] == "delete"
+    assert events[1]["action"] == "restore"
 
 
 def test_normalize_log_event_preserves_move_details() -> None:
