@@ -329,6 +329,33 @@ The POC is complete. The article activity explorer is already implemented. If ex
 
 This order prioritizes a useful new analysis, then fields already retained in Bronze, then history-dependent or broader ingestion changes. It is a recommendation, not a commitment or a prerequisite for the completed POC.
 
+### Dashboard organization implementation plan
+
+The dashboard currently renders activity, page exploration, pageviews, and pipeline health from one `dashboard.py` page. Organize these views into three navigable pages without changing the Kafka/Spark pipeline or the meaning of existing metrics. The project pins Streamlit 1.51.0; use the supported `st.Page` and `st.navigation` API rather than the legacy `pages/` convention ([multipage app overview](https://docs.streamlit.io/develop/concepts/multipage-apps/overview)).
+
+Target layout:
+
+```text
+dashboard.py                 # Streamlit entrypoint, page config, mode, navigation
+dashboard_data.py            # Cached Delta reads, progress parsing, shared data prep
+dashboard_pages/
+  activity.py                 # Summary metrics, changes by minute, most changed pages
+  page_explorer.py            # Recent revisions, revision links, edit sizes, pageviews
+  pipeline_health.py          # Current health metrics and batch history
+```
+
+Implementation steps:
+
+1. Extract the existing Gold, Silver, and progress readers plus reusable data preparation into `dashboard_data.py`. Preserve their cache durations, validation, and error behavior.
+2. Move the current activity filters, KPIs, minute chart, and top-pages table into `dashboard_pages/activity.py`.
+3. Move the recent revision table, clickable revision links, size-change chart, and watchlist pageviews into `dashboard_pages/page_explorer.py`.
+4. Move current Spark/Kafka status and batch-history charts into `dashboard_pages/pipeline_health.py`.
+5. Make `dashboard.py` a thin entrypoint using `st.set_page_config`, `st.Page`, and `st.navigation`. Keep mode visible across pages. Share filter widgets between Activity and Page explorer only where that avoids real duplication; give shared widgets stable keys and preserve their behavior.
+6. Preserve five-second refresh behavior on the active page and the current data cache settings. Avoid loading and rendering content from the other pages during a page visit.
+7. Rebuild and verify the Compose dashboard in both demo and live modes. Confirm each page renders, Activity/Page explorer filters work, revision links and pageviews remain available, and pipeline health history continues to update.
+
+Acceptance criteria: all three views are available through sidebar navigation; their existing data, labels, filters, caveats, and refresh behavior remain correct; and no producer, Kafka, Spark, Delta, or progress-file behavior changes as part of this UI refactor.
+
 **Extension 2 evidence (2026-12-10).** A replay of live Bronze produced 157,658 Bronze records, 157,643 Silver events, and 153,011 Gold groups. Of the Silver events, 153,103 were edits with both lengths; 4,540 were page creations with an initial new length. The live candidate was compared with the old tables: all 157,081 old Silver rows were present, and the 562 additional rows were Kafka offsets 157,096–157,657, immediately after the saved next offset. The enriched candidate was promoted with pre-cutover backups. Spark resumed from the existing checkpoint, replayed those 562 records idempotently, processed further live batches, and the progress snapshot advanced to next offset 165,818 at batch 244. The user confirmed the revision table and size distribution, the renamed chart heading, and clickable old/new revision links after rebuilding the dashboard. This evidence is a local snapshot, not a completeness or sustained performance guarantee.
 
 ## 15. Optional technical experiments
