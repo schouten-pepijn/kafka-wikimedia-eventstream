@@ -16,9 +16,9 @@ from uuid import uuid4
 import pandas as pd
 import streamlit as st
 from confluent_kafka import Consumer, KafkaException, TopicPartition
-from deltalake import DeltaTable
 
-from config import BOOTSTRAP, ROOT, TOPIC, read_json
+from config import BOOTSTRAP, ROOT, TOPIC
+from dashboard_data import read_gold, read_progress, read_silver
 from pageviews_analysis import (
     GoldActivity,
     compare_pageviews_to_gold,
@@ -34,33 +34,6 @@ LOGGER = logging.getLogger(__name__)
 WIKI_BASE_URLS = {
     "enwiki": "https://en.wikipedia.org",
     "nlwiki": "https://nl.wikipedia.org",
-}
-SILVER_COLUMNS = {
-    "event_id",
-    "event_time",
-    "wiki",
-    "namespace",
-    "title",
-    "change_type",
-    "is_bot",
-    "length_old",
-    "length_new",
-    "revision_old",
-    "revision_new",
-    "is_minor",
-    "size_delta_bytes",
-    "partition",
-    "offset",
-}
-
-GOLD_COLUMNS = {
-    "minute_utc",
-    "wiki",
-    "namespace",
-    "title",
-    "change_type",
-    "changes",
-    "bot_changes",
 }
 REFRESH_SECONDS = 5
 PAGEVIEWS_SNAPSHOT_PATH = (
@@ -82,81 +55,6 @@ BATCH_STAGE_NAMES = (
     "gold_write",
 )
 RECENT_BATCH_HISTORY_LIMIT = 100
-NAMESPACE_LABELS = {
-    0: "Articles",
-    1: "Talk",
-    2: "User",
-    3: "User talk",
-    4: "Wikipedia project",
-    5: "Wikipedia project talk",
-    6: "File",
-    7: "File talk",
-    8: "MediaWiki",
-    9: "MediaWiki talk",
-    10: "Template",
-    11: "Template talk",
-    12: "Help",
-    13: "Help talk",
-    14: "Category",
-    15: "Category talk",
-}
-WIKI_NAMESPACE_LABELS = {
-    "enwiki": {
-        118: "Draft",
-        119: "Draft talk",
-        828: "Module",
-        829: "Module talk",
-    },
-}
-
-
-@st.cache_data(ttl=10, show_spinner=False)
-def read_gold() -> pd.DataFrame:
-    """Read Gold into pandas, or return an empty frame before the first write.
-
-    The cached snapshot can be up to 10 seconds old.
-
-    Raises:
-        ValueError: If the table is missing required columns or has invalid
-            minute timestamps.
-    """
-    gold_path = ROOT / "gold"
-
-    # Spark creates this folder when it first writes the Gold Delta table.
-    if not (gold_path / "_delta_log").is_dir():
-        # Pandas types columns as an Index/axis, so build one explicitly.
-        return pd.DataFrame(columns=pd.Index(sorted(GOLD_COLUMNS)))
-
-    gold = DeltaTable(str(gold_path)).to_pandas()
-    missing_columns = GOLD_COLUMNS - set(gold.columns)
-    if missing_columns:
-        raise ValueError(f"Gold table is missing columns: {sorted(missing_columns)}")
-
-    # Make the chart's time axis consistently UTC.
-    gold["minute_utc"] = pd.to_datetime(
-        gold["minute_utc"],
-        utc=True,
-        errors="coerce",
-    )
-    if gold["minute_utc"].isna().to_numpy().any():
-        raise ValueError("Gold table contains an invalid minute_utc value")
-
-    gold["changes"] = pd.to_numeric(gold["changes"], errors="raise")
-    # Keep namespace IDs for filtering and add a readable label for tables.
-    namespace_ids = pd.to_numeric(gold["namespace"], errors="coerce").astype("Int64")
-    gold["namespace_label"] = namespace_ids.map(NAMESPACE_LABELS).fillna(
-        namespace_ids.astype("string").radd("Namespace ")
-    )
-    for wiki, labels in WIKI_NAMESPACE_LABELS.items():
-        for namespace_id, label in labels.items():
-            gold.loc[
-                (gold["wiki"] == wiki) & (namespace_ids == namespace_id),
-                "namespace_label",
-            ] = label
-    gold["namespace_label"] = gold["namespace_label"].fillna("Unknown namespace")
-    return gold
-
-
 def revision_url(wiki: object, revision_id: object) -> str | None:
     """Build a Wikipedia revision URL for a known wiki and revision ID."""
     if (
@@ -176,72 +74,6 @@ def revision_url(wiki: object, revision_id: object) -> str | None:
         return None
 
     return f"{WIKI_BASE_URLS[wiki]}/w/index.php?oldid={revision_number}"
-
-
-@st.cache_data(ttl=10, show_spinner=False)
-def read_silver() -> pd.DataFrame:
-    """Read event-level Silver rows for revision and size details.
-
-    The dashboard refreshes more often than this cache expires, so the Delta
-    table is read at most once every 10 seconds.
-
-    Returns:
-        Selected Silver columns, or an empty frame before Silver is written.
-
-    Raises:
-        ValueError: If Silver does not contain the expected columns or has
-            invalid event timestamps.
-    """
-    silver_path = ROOT / "silver"
-
-    if not (silver_path / "_delta_log").is_dir():
-        return pd.DataFrame(columns=pd.Index(sorted(SILVER_COLUMNS)))
-
-    silver = DeltaTable(str(silver_path)).to_pandas()
-    missing_columns = SILVER_COLUMNS - set(silver.columns)
-    if missing_columns:
-        raise ValueError(f"Silver table is missing columns: {sorted(missing_columns)}")
-
-    # Keep only the event details the dashboard will display or sort by.
-    silver = silver.loc[:, sorted(SILVER_COLUMNS)].copy()
-    # Keep nullable integer fields as integers instead of displaying them as
-    # floating-point values such as ``1390677466.0`` in the revision table.
-    for column in (
-        "namespace",
-        "length_old",
-        "length_new",
-        "revision_old",
-        "revision_new",
-        "size_delta_bytes",
-        "partition",
-        "offset",
-    ):
-        silver[column] = pd.to_numeric(silver[column], errors="raise").astype("Int64")
-
-    silver["event_time"] = pd.to_datetime(
-        silver["event_time"],
-        utc=True,
-        errors="coerce",
-    )
-    if silver["event_time"].isna().to_numpy().any():
-        raise ValueError("Silver table contains an invalid event_time value")
-
-    return silver
-
-
-def read_progress() -> dict[str, object] | None:
-    """Read Spark's JSON progress file, or return ``None`` if it cannot be used.
-
-    A missing or malformed snapshot should make health metrics unavailable,
-    not prevent the rest of the dashboard from rendering.
-    """
-    try:
-        progress = read_json(ROOT / "progress.json", {})
-    except (OSError, TypeError, ValueError):
-        LOGGER.exception("Could not read the Spark progress snapshot")
-        return None
-
-    return progress or None
 
 
 def nonnegative_number(value: object) -> float | None:
