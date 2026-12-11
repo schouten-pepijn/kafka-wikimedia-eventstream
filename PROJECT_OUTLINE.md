@@ -331,7 +331,7 @@ This order prioritizes a useful new analysis, then fields already retained in Br
 
 ### Dashboard organization implementation plan
 
-The dashboard currently renders activity, page exploration, pageviews, and pipeline health from one `dashboard.py` page. Organize these views into three navigable pages without changing the Kafka/Spark pipeline or the meaning of existing metrics. The project pins Streamlit 1.51.0; use the supported `st.Page` and `st.navigation` API rather than the legacy `pages/` convention ([multipage app overview](https://docs.streamlit.io/develop/concepts/multipage-apps/overview)).
+The dashboard organizes activity, page exploration, pageviews, and pipeline health into three navigable pages using Streamlit's `st.Page` and `st.navigation` API. The Kafka and Spark pipeline remains independent of the dashboard. Filters are shared across Activity and Page explorer; time ranges include the full UTC minute at their starting boundary.
 
 Target layout:
 
@@ -347,12 +347,12 @@ dashboard_pages/
 Implementation steps:
 
 1. **Completed (2026-12-11):** Extract the Gold, Silver, and progress readers plus namespace/schema constants into `dashboard_data.py`; preserve their cache durations, validation, and error behavior. Import the readers from the existing dashboard and include the module in the dashboard image. Syntax compilation passed; Compose runtime verification remains in step 7.
-2. **Implemented (2026-12-11):** Move the Activity filters, KPIs, minute chart, and top-pages table into `dashboard_pages/activity.py`. The existing dashboard calls the new renderer and reuses its selected filters for the still-integrated explorer; Compose runtime verification remains in step 7.
-3. **Implemented (2026-12-11):** Move the recent revision table, clickable revision links, size-change chart, and watchlist pageviews into `dashboard_pages/page_explorer.py`. The current dashboard passes in the Activity selection, preserving page/wiki/time filters. Compose runtime verification remains in step 7.
-4. **Implemented (2026-12-11):** Move the current Spark/Kafka status, offset estimate, and batch-history charts into `dashboard_pages/pipeline_health.py`. `dashboard.py` reads progress through `dashboard_data.py` and passes it to the health renderer. Compose runtime verification remains in step 7.
-5. **Implemented (2026-12-11):** Turn `dashboard.py` into a thin entrypoint using `st.set_page_config`, `st.Page`, and `st.navigation`. Added Activity, Page explorer, and Pipeline health pages, with the selected mode displayed in the persistent sidebar frame. Activity filters are reused on Page explorer with page-specific stable widget keys.
+2. **Implemented (2026-12-11):** Activity filters, KPIs, minute chart, and top-pages table live in `dashboard_pages/activity.py`.
+3. **Implemented (2026-12-11):** Recent revisions, revision links, size changes, and pageviews live in `dashboard_pages/page_explorer.py`, which reuses the filter controls.
+4. **Implemented (2026-12-11):** Spark/Kafka status and batch history live in `dashboard_pages/pipeline_health.py`, which reads progress through `dashboard_data.py`.
+5. **Implemented (2026-12-11):** `dashboard.py` provides navigation and the mode indicator. Activity and Page explorer share filter values across pages.
 6. **Implemented (2026-12-11):** Wrap each active page's content in its own five-second Streamlit fragment. Each page loads only its required data; the existing ten-second Delta cache and pageviews cache remain unchanged.
-7. Rebuild and verify the Compose dashboard in both demo and live modes. Confirm each page renders, Activity/Page explorer filters work, revision links and pageviews remain available, and pipeline health history continues to update.
+7. **Partially verified (2026-12-11):** The user reported that the dashboard worked after the navigation refactor and again after the audit fixes. Focused dashboard and pageviews checks passed (10 tests). The mode and individual features covered by the latest browser check were not specified, so explicit demo and live checks of all three pages, shared filters, revision links, pageviews, and refreshing pipeline health remain open.
 
 Acceptance criteria: all three views are available through sidebar navigation; their existing data, labels, filters, caveats, and refresh behavior remain correct; and no producer, Kafka, Spark, Delta, or progress-file behavior changes as part of this UI refactor.
 
