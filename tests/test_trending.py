@@ -6,6 +6,7 @@ import pytest
 from dashboard_pages.trending import (
     build_trend_windows,
     count_page_changes,
+    has_baseline_history,
     score_page_changes,
 )
 
@@ -95,3 +96,27 @@ def test_score_page_changes_labels_trending_and_new_activity() -> None:
         ["New page activity", "New activity"],
     ]
     assert result["rate_multiple"].isna().tolist() == [False, True]
+
+
+def test_has_baseline_history_requires_data_at_or_before_window_start() -> None:
+    windows = build_trend_windows(datetime(2026, 12, 11, 13, 6, 42, tzinfo=UTC))
+    starts_at_boundary = pd.DataFrame(
+        {
+            "minute_utc": pd.to_datetime(
+                ["2026-12-11T12:06:00Z"],
+                utc=True,
+            )
+        }
+    )
+    starts_too_late = pd.DataFrame(
+        {
+            "minute_utc": pd.to_datetime(
+                ["2026-12-11T12:07:00Z"],
+                utc=True,
+            )
+        }
+    )
+
+    assert has_baseline_history(starts_at_boundary, windows)
+    assert not has_baseline_history(starts_too_late, windows)
+    assert not has_baseline_history(starts_at_boundary.iloc[0:0], windows)

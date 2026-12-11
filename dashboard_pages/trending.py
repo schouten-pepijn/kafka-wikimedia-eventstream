@@ -106,3 +106,21 @@ def score_page_changes(page_counts: pd.DataFrame) -> pd.DataFrame:
         ["recent_changes", "wiki", "namespace", "title"],
         ascending=[False, True, True, True],
     )
+
+
+def has_baseline_history(
+    gold: pd.DataFrame,
+    windows: TrendWindows,
+) -> bool:
+    """Return whether Gold reaches back to the baseline window's start.
+
+    This checks the stored time span only. It cannot detect capture gaps.
+    """
+    if gold.empty:
+        return False
+
+    first_minute = gold["minute_utc"].min()
+    if not isinstance(first_minute, pd.Timestamp):
+        return False
+
+    return first_minute.to_pydatetime() <= windows.baseline_start
