@@ -11,6 +11,14 @@ BASELINE_WINDOW_MINUTES = 45
 MIN_RECENT_CHANGES = 5
 TREND_MULTIPLIER = 2.0
 BASELINE_INTERVALS = BASELINE_WINDOW_MINUTES / RECENT_WINDOW_MINUTES
+TREND_RESULT_COLUMNS = (
+    *PAGE_KEYS,
+    "recent_changes",
+    "baseline_changes",
+    "baseline_15m_average",
+    "trend_label",
+    "rate_multiple",
+)
 
 
 @dataclass(frozen=True)
@@ -21,6 +29,14 @@ class TrendWindows:
     baseline_end: datetime
     recent_start: datetime
     recent_end: datetime
+
+
+@dataclass(frozen=True)
+class TrendAnalysis:
+    """Trend candidates and whether enough stored history was available."""
+
+    history_available: bool
+    candidates: pd.DataFrame
 
 
 def build_trend_windows(now: datetime) -> TrendWindows:
@@ -124,3 +140,20 @@ def has_baseline_history(
         return False
 
     return first_minute.to_pydatetime() <= windows.baseline_start
+
+
+def analyze_trending_pages(
+    gold: pd.DataFrame,
+    windows: TrendWindows,
+) -> TrendAnalysis:
+    """Score pages only when Gold reaches back through the baseline window."""
+    if not has_baseline_history(gold, windows):
+        empty_candidates = pd.DataFrame(columns=pd.Index(TREND_RESULT_COLUMNS))
+        return TrendAnalysis(
+            history_available=False,
+            candidates=empty_candidates,
+        )
+
+    page_counts = count_page_changes(gold, windows)
+    candidates = score_page_changes(page_counts)
+    return TrendAnalysis(history_available=True, candidates=candidates)

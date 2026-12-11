@@ -4,6 +4,8 @@ import pandas as pd
 import pytest
 
 from dashboard_pages.trending import (
+    TREND_RESULT_COLUMNS,
+    analyze_trending_pages,
     build_trend_windows,
     count_page_changes,
     has_baseline_history,
@@ -120,3 +122,39 @@ def test_has_baseline_history_requires_data_at_or_before_window_start() -> None:
     assert has_baseline_history(starts_at_boundary, windows)
     assert not has_baseline_history(starts_too_late, windows)
     assert not has_baseline_history(starts_at_boundary.iloc[0:0], windows)
+
+
+def test_analyze_trending_pages_returns_candidates_when_history_is_available() -> None:
+    windows = build_trend_windows(datetime(2026, 12, 11, 13, 6, tzinfo=UTC))
+    gold = pd.DataFrame(
+        [
+            ("2026-12-11T12:06:00Z", "enwiki", 0, "Example page", 3),
+            ("2026-12-11T12:51:00Z", "enwiki", 0, "Example page", 5),
+        ],
+        columns=pd.Index(["minute_utc", "wiki", "namespace", "title", "changes"]),
+    )
+    gold["minute_utc"] = pd.to_datetime(gold["minute_utc"], utc=True)
+
+    result = analyze_trending_pages(gold, windows)
+
+    assert result.history_available
+    assert result.candidates[["title", "trend_label"]].values.tolist() == [
+        ["Example page", "Trending"]
+    ]
+
+
+def test_analyze_trending_pages_suppresses_candidates_without_baseline_history() -> (
+    None
+):
+    windows = build_trend_windows(datetime(2026, 12, 11, 13, 6, tzinfo=UTC))
+    gold = pd.DataFrame(
+        [("2026-12-11T12:51:00Z", "enwiki", 0, "Example page", 10)],
+        columns=pd.Index(["minute_utc", "wiki", "namespace", "title", "changes"]),
+    )
+    gold["minute_utc"] = pd.to_datetime(gold["minute_utc"], utc=True)
+
+    result = analyze_trending_pages(gold, windows)
+
+    assert not result.history_available
+    assert result.candidates.empty
+    assert result.candidates.columns.tolist() == list(TREND_RESULT_COLUMNS)
