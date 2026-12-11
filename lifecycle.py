@@ -65,6 +65,56 @@ def fetch_log_sample(
     }
 
 
+def normalize_log_event(event: dict[str, object], wiki: str) -> dict[str, object]:
+    """Convert one raw MediaWiki log entry into a consistent event record."""
+    log_id = event.get("logid")
+    if not isinstance(log_id, int) or isinstance(log_id, bool):
+        raise TypeError("Lifecycle event is missing a valid logid")
+
+    timestamp = event.get("timestamp")
+    if not isinstance(timestamp, str):
+        raise TypeError(f"Lifecycle event {log_id} is missing its timestamp")
+
+    try:
+        # MediaWiki timestamps end in Z, which means UTC.
+        event_time = datetime.fromisoformat(timestamp)
+    except ValueError as exc:
+        raise ValueError(
+            f"Lifecycle event {log_id} has an invalid timestamp: {timestamp!r}"
+        ) from exc
+
+    if event_time.tzinfo is None:
+        raise ValueError(f"Lifecycle event {log_id} has a timestamp without a timezone")
+
+    params = event.get("params", {})
+    if not isinstance(params, dict):
+        raise TypeError(f"Lifecycle event {log_id} has invalid params")
+
+    target_namespace = params.get("target_ns")
+    target_title = params.get("target_title")
+
+    return {
+        # The wiki is part of the ID because log IDs are local to a wiki.
+        "event_id": f"{wiki}:log:{log_id}",
+        "wiki": wiki,
+        "log_id": log_id,
+        "event_time": event_time.astimezone(UTC),
+        "log_type": event.get("type"),
+        "action": event.get("action"),
+        "namespace": event.get("ns"),
+        "title": event.get("title"),
+        # Keep zero page IDs: MediaWiki uses 0 for some events.
+        "page_id": event.get("pageid"),
+        "log_page_id": event.get("logpage"),
+        "revision_id": event.get("revid"),
+        # Move events include these fields; other event types may not.
+        "target_namespace": target_namespace,
+        "target_title": target_title,
+        # Keep the original event-specific details for later analysis.
+        "details": params,
+    }
+
+
 def main() -> None:
     """Fetch bounded lifecycle samples and save their raw responses."""
     user_agent = os.environ.get("WIKI_USER_AGENT", "").strip()

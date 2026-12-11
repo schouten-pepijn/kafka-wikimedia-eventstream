@@ -2,7 +2,35 @@ from datetime import UTC, datetime
 
 import httpx
 
-from lifecycle import fetch_log_sample
+from lifecycle import fetch_log_sample, normalize_log_event
+
+
+def test_normalize_log_event_preserves_move_details() -> None:
+    raw_event: dict[str, object] = {
+        "logid": 123,
+        "ns": 118,
+        "title": "Draft:Example page",
+        "pageid": 0,
+        "logpage": 456,
+        "revid": 789,
+        "type": "move",
+        "action": "move",
+        "timestamp": "2026-12-11T22:07:37Z",
+        "params": {
+            "target_ns": 0,
+            "target_title": "Example page",
+            "suppressredirect": False,
+        },
+    }
+
+    normalized = normalize_log_event(raw_event, wiki="enwiki")
+
+    assert normalized["event_id"] == "enwiki:log:123"
+    assert normalized["event_time"] == datetime(2026, 12, 11, 22, 7, 37, tzinfo=UTC)
+    assert normalized["page_id"] == 0
+    assert normalized["target_namespace"] == 0
+    assert normalized["target_title"] == "Example page"
+    assert normalized["details"] == raw_event["params"]
 
 
 def test_fetch_log_sample_records_request_and_response() -> None:
