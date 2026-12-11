@@ -1,5 +1,6 @@
 """Read and validate the Delta and progress data used by the dashboard."""
 
+import json
 import logging
 
 import pandas as pd
@@ -177,3 +178,32 @@ def read_progress() -> dict[str, object] | None:
         return None
 
     return progress or None
+
+
+@st.cache_data(ttl=10, show_spinner=False)
+def read_lifecycle_snapshot() -> dict[str, object] | None:
+    """Read the newest saved lifecycle sample, if one exists."""
+    lifecycle_dir = ROOT.parent / "lifecycle"
+    sample_files = sorted(lifecycle_dir.glob("sample-*.json"))
+
+    if not sample_files:
+        return None
+
+    sample_path = sample_files[-1]
+    try:
+        snapshot = json.loads(sample_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Lifecycle sample is invalid JSON: {sample_path}") from exc
+
+    if not isinstance(snapshot, dict):
+        raise ValueError(f"Lifecycle sample must contain a JSON object: {sample_path}")
+
+    normalized_events = snapshot.get("normalized_events")
+    if not isinstance(normalized_events, list) or not all(
+        isinstance(event, dict) for event in normalized_events
+    ):
+        raise ValueError(
+            f"Lifecycle sample has invalid normalized_events: {sample_path}"
+        )
+
+    return snapshot
