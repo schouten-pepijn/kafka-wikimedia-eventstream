@@ -144,6 +144,8 @@ def write_silver(spark: SparkSession, events: DataFrame) -> None:
 
 def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
     """Write Bronze and Silver before saving a successful batch's progress."""
+    if os.environ.get("LIFECYCLE_FAIL_AFTER_BRONZE") == "1" and MODE != "demo":
+        raise RuntimeError("LIFECYCLE_FAIL_AFTER_BRONZE is only allowed in demo mode")
     partition_summaries = (
         batch.groupBy("partition")
         .agg(F.count(F.lit(1)).alias("records"), F.max("offset").alias("max_offset"))
@@ -162,6 +164,10 @@ def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
         .option("txnVersion", batch_id)
         .save(str(BRONZE_PATH))
     )
+
+    # Stop after the durable Bronze commit to exercise checkpoint recovery.
+    if os.environ.get("LIFECYCLE_FAIL_AFTER_BRONZE") == "1":
+        raise RuntimeError(f"Injected lifecycle failure after Bronze commit for batch {batch_id}")
 
     events = normalize_lifecycle(bronze).persist()
     try:
@@ -237,6 +243,9 @@ def main() -> None:
         help="Merge existing Bronze into Silver with the lifecycle stream stopped",
     )
     args = parser.parse_args()
+
+    if os.environ.get("LIFECYCLE_FAIL_AFTER_BRONZE") == "1" and MODE != "demo":
+        parser.error("LIFECYCLE_FAIL_AFTER_BRONZE can only be used with LAB_MODE=demo")
 
     LIFECYCLE_ROOT.mkdir(parents=True, exist_ok=True)
     spark = spark_session(with_kafka=not args.backfill_silver)
