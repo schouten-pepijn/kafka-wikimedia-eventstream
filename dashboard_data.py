@@ -38,6 +38,20 @@ GOLD_COLUMNS = {
     "changes",
     "bot_changes",
 }
+LIFECYCLE_SILVER_COLUMNS = {
+    "source_event_id",
+    "log_id",
+    "event_time",
+    "wiki",
+    "namespace",
+    "title",
+    "log_type",
+    "log_action",
+    "target_title",
+    "topic",
+    "partition",
+    "offset",
+}
 
 NAMESPACE_LABELS = {
     0: "Articles",
@@ -207,3 +221,51 @@ def read_lifecycle_snapshot() -> dict[str, object] | None:
         )
 
     return snapshot
+
+
+@st.cache_data(ttl=10, show_spinner=False)
+def read_lifecycle_silver() -> pd.DataFrame:
+    """Read normalized lifecycle actions from this mode's Silver Delta table.
+
+    Returns an empty frame before the lifecycle processor creates the table.
+    The mode-specific path comes from ``ROOT``, so demo and live data stay apart.
+
+    Raises:
+        ValueError: If the table is missing required columns or has invalid data.
+    """
+    silver_path = ROOT / "lifecycle" / "silver"
+    if not (silver_path / "_delta_log").is_dir():
+        return pd.DataFrame(columns=pd.Index(sorted(LIFECYCLE_SILVER_COLUMNS)))
+
+    events = DeltaTable(str(silver_path)).to_pandas()
+    missing_columns = LIFECYCLE_SILVER_COLUMNS - set(events.columns)
+    if missing_columns:
+        raise ValueError(
+            f"Lifecycle Silver table is missing columns: {sorted(missing_columns)}"
+        )
+
+    events = events.loc[:, sorted(LIFECYCLE_SILVER_COLUMNS)].copy()
+    for column in ("log_id", "namespace", "partition", "offset"):
+        events[column] = pd.to_numeric(events[column], errors="raise").astype("Int64")
+
+    events["event_time"] = pd.to_datetime(
+        events["event_time"],
+        utc=True,
+        errors="coerce",
+    )
+    if events["event_time"].isna().to_numpy().any():
+        raise ValueError("Lifecycle Silver contains an invalid event_time value")
+
+    return events
+
+
+@st.cache_data(ttl=10, show_spinner=False)
+def read_lifecycle_progress() -> dict[str, object] | None:
+    """Read lifecycle Spark progress, returning ``None`` if it is unavailable."""
+    try:
+        progress = read_json(ROOT / "lifecycle" / "progress.json", {})
+    except (OSError, TypeError, ValueError):
+        LOGGER.exception("Could not read the lifecycle progress snapshot")
+        return None
+
+    return progress or None
