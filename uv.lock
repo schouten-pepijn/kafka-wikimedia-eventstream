@@ -787,6 +787,7 @@ producer = [
     { name = "tenacity" },
 ]
 spark = [
+    { name = "confluent-kafka" },
     { name = "delta-spark" },
     { name = "pyspark" },
 ]
@@ -810,6 +811,7 @@ producer = [
     { name = "tenacity", specifier = "==9.2.1" },
 ]
 spark = [
+    { name = "confluent-kafka", specifier = "==2.12.2" },
     { name = "delta-spark", specifier = "==4.0.0" },
     { name = "pyspark", specifier = "==4.0.1" },
 ]

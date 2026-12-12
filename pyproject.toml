@@ -13,7 +13,11 @@ producer = [
     "confluent-kafka==2.12.2",
     "tenacity==9.2.1",
 ]
-spark = ["pyspark==4.0.1", "delta-spark==4.0.0"]
+spark = [
+    "pyspark==4.0.1",
+    "delta-spark==4.0.0",
+    "confluent-kafka==2.12.2",
+]
 dashboard = [
     "confluent-kafka==2.12.2",
     "deltalake==1.2.1",
