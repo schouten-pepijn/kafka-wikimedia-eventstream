@@ -15,31 +15,52 @@ def render_lifecycle_page() -> None:
     """Display lifecycle actions beside Gold edit activity for one page."""
     st.title("Page lifecycle")
     st.caption(
-        "Lifecycle samples are limited Action API captures. "
-        "They provide context, not a complete history."
+        "Lifecycle actions are stored separately from edit totals. "
+        "Captured history can have gaps."
+    )
+
+    source = st.radio(
+        "Lifecycle data source",
+        options=["Kafka Silver", "Action API sample"],
+        horizontal=True,
     )
 
     try:
-        snapshot = read_lifecycle_snapshot()
         gold = read_gold()
+        if source == "Kafka Silver":
+            events = read_lifecycle_silver().rename(
+                columns={"log_action": "action"}
+            )
+            progress = read_lifecycle_progress()
+            snapshot = None
+        else:
+            snapshot = read_lifecycle_snapshot()
+            progress = None
+            events = (
+                pd.DataFrame(snapshot["normalized_events"])
+                if snapshot is not None
+                else pd.DataFrame()
+            )
     except Exception:
         LOGGER.exception("Could not load lifecycle or Gold data")
         st.error("Could not load lifecycle data. Check the application logs.")
         return
 
-    if snapshot is None:
-        st.info("No lifecycle sample is available yet.")
+    if events.empty:
+        if source == "Kafka Silver":
+            st.info(
+                "No Kafka lifecycle Silver rows are available in this mode yet. "
+                "Start the lifecycle Spark processor and check its progress."
+            )
+        elif snapshot is None:
+            st.info("No saved Action API sample is available yet.")
+        else:
+            st.info("The saved Action API sample contains no events.")
         return
 
-    raw_events = snapshot.get("normalized_events")
-    if not isinstance(raw_events, list) or not raw_events:
-        st.info("The saved lifecycle sample contains no events.")
-        return
-
-    events = pd.DataFrame(raw_events)
     article_events = events.loc[events["namespace"] == 0].copy()
     if article_events.empty:
-        st.info("The sample contains no article-namespace lifecycle events.")
+        st.info("This source contains no article-namespace lifecycle events.")
         return
 
     article_events["event_time"] = pd.to_datetime(
