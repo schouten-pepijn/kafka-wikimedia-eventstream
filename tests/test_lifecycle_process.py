@@ -233,3 +233,25 @@ def test_retry_after_silver_failure_does_not_duplicate_bronze(
     progress = json.loads(progress_path.read_text(encoding="utf-8"))
     assert progress["next_offsets"][lifecycle_module.LIFECYCLE_TOPIC]["0"] == 5
 
+
+def test_stream_requires_backfill_when_progress_exists_but_silver_is_missing(
+    lifecycle_module, tmp_path, monkeypatch
+):
+    """Prevent a Bronze-only checkpoint from silently skipping old Silver rows."""
+    from unittest.mock import Mock
+    import sys
+
+    progress = tmp_path / "progress.json"
+    progress.write_text("{}", encoding="utf-8")
+    spark = Mock()
+    monkeypatch.setattr(lifecycle_module, "LIFECYCLE_ROOT", tmp_path)
+    monkeypatch.setattr(lifecycle_module, "PROGRESS_PATH", progress)
+    monkeypatch.setattr(lifecycle_module, "SILVER_PATH", tmp_path / "silver")
+    monkeypatch.setattr(lifecycle_module, "spark_session", lambda **kwargs: spark)
+    monkeypatch.setattr(lifecycle_module.DeltaTable, "isDeltaTable", lambda *_: False)
+    monkeypatch.setattr(sys, "argv", ["lifecycle_process.py", "--once"])
+
+    with pytest.raises(RuntimeError, match="--backfill-silver"):
+        lifecycle_module.main()
+    spark.stop.assert_called_once()
+
