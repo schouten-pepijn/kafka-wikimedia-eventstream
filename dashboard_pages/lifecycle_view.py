@@ -5,7 +5,12 @@ import logging
 import pandas as pd
 import streamlit as st
 
-from dashboard_data import read_gold, read_lifecycle_snapshot
+from dashboard_data import (
+    read_gold,
+    read_lifecycle_progress,
+    read_lifecycle_silver,
+    read_lifecycle_snapshot,
+)
 from dashboard_pages.lifecycle_timeline import select_page_timeline
 
 LOGGER = logging.getLogger(__name__)
