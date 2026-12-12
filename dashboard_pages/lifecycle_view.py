@@ -92,16 +92,8 @@ def render_lifecycle_page() -> None:
     st.subheader(title)
 
     # Show each source's observed range separately from the selected chart window.
-    sample_start = pd.to_datetime(
-        snapshot["window_start"],
-        utc=True,
-        errors="raise",
-    )
-    sample_end = pd.to_datetime(
-        snapshot["window_end"],
-        utc=True,
-        errors="raise",
-    )
+    source_start = article_events["event_time"].min()
+    source_end = article_events["event_time"].max()
 
     if gold.empty:
         gold_coverage = "Gold has no captured edit rows yet."
