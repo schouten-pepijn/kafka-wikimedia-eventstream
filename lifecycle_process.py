@@ -2,6 +2,7 @@
 
 import argparse
 import logging
+import os
 from datetime import UTC, datetime
 
 from delta.tables import DeltaTable
@@ -11,6 +12,7 @@ from pyspark.sql import functions as F
 from config import (
     LIFECYCLE_LOG_TYPES,
     LIFECYCLE_TOPIC,
+    MODE,
     ROOT,
     atomic_json,
     read_json,

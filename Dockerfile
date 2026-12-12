@@ -20,7 +20,7 @@ FROM python-base AS producer
 
 RUN uv sync --frozen --no-install-project --no-default-groups --group producer
 
-COPY config.py producer.py seed.py ./
+COPY config.py producer.py seed.py seed_lifecycle.py ./
 
 CMD ["python", "producer.py"]
 
