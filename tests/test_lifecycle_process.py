@@ -129,3 +129,40 @@ def test_normalize_lifecycle_preserves_actions_and_move_target(
     assert rows_by_action["restore"]["log_type"] == "delete"
     assert rows_by_action["modify"]["log_type"] == "protect"
 
+
+def test_normalize_lifecycle_deduplicates_by_stream_event_id(
+    spark,
+    lifecycle_module,
+):
+    """Keep the lowest Kafka offset when a source event is delivered twice."""
+    event = {
+        "meta": {"id": "stream-duplicate-1", "dt": "2026-12-12T10:00:00Z"},
+        "id": 601,
+        "log_id": 1001,
+        "type": "log",
+        "log_type": "move",
+        "log_action": "move",
+        "log_params": {"target": "Current title"},
+        "wiki": "enwiki",
+        "namespace": 0,
+        "title": "Previous title",
+    }
+    payload = json.dumps(event)
+    bronze = spark.createDataFrame(
+        [
+            {
+                "raw_json": payload,
+                "topic": "wikipedia.lifecycle.live",
+                "partition": 0,
+                "offset": offset,
+            }
+            for offset in (20, 19)
+        ]
+    )
+
+    rows = lifecycle_module.normalize_lifecycle(bronze).collect()
+
+    assert len(rows) == 1
+    assert rows[0]["source_event_id"] == "stream-duplicate-1"
+    assert rows[0]["offset"] == 19
+

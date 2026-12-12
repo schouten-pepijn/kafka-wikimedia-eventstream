@@ -4,7 +4,7 @@ import argparse
 import logging
 from datetime import UTC, datetime
 
-from pyspark.sql import DataFrame
+from pyspark.sql import DataFrame, Window
 from pyspark.sql import functions as F
 
 from config import (
@@ -43,6 +43,7 @@ def normalize_lifecycle(bronze: DataFrame) -> DataFrame:
 
     Keep the stream event ID and MediaWiki log ID as separate fields.
     Preserve Kafka coordinates so each Silver row can be traced to Bronze.
+    For duplicate stream event IDs, keep the lowest Kafka partition and offset.
     """
     parsed = bronze.withColumn(
         "event",
@@ -94,13 +95,26 @@ def normalize_lifecycle(bronze: DataFrame) -> DataFrame:
 
     # Drop malformed or incomplete lifecycle events instead of creating
     # Silver rows without an identity, timestamp, or usable title.
-    return normalized.where(
+    valid = normalized.where(
         F.col("source_event_id").isNotNull()
         & F.col("log_id").isNotNull()
         & F.col("event_time").isNotNull()
         & F.col("wiki").isNotNull()
         & F.col("title").isNotNull()
         & (F.length(F.trim(F.col("title"))) > 0)
+    )
+
+    # A replay can expose the same source event at more than one Kafka offset.
+    # Use Kafka coordinates as a deterministic tie-breaker for the kept copy.
+    event_order = Window.partitionBy("source_event_id").orderBy(
+        "partition",
+        "offset",
+    )
+
+    return (
+        valid.withColumn("_event_rank", F.row_number().over(event_order))
+        .where(F.col("_event_rank") == 1)
+        .drop("_event_rank")
     )
 
 
