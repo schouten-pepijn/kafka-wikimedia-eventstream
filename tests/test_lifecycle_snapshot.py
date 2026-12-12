@@ -45,3 +45,66 @@ def test_read_lifecycle_snapshot_returns_none_when_no_samples_exist(
     assert dashboard_data.read_lifecycle_snapshot() is None
 
     dashboard_data.read_lifecycle_snapshot.clear()
+
+
+def test_read_lifecycle_silver_returns_empty_frame_before_first_write(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """The lifecycle dashboard can start before Spark creates Silver."""
+    monkeypatch.setattr(dashboard_data, "ROOT", tmp_path / "live")
+    dashboard_data.read_lifecycle_silver.clear()
+
+    events = dashboard_data.read_lifecycle_silver()
+
+    assert events.empty
+    assert "log_action" in events.columns
+    assert "event_time" in events.columns
+
+    dashboard_data.read_lifecycle_silver.clear()
+
+
+def test_read_lifecycle_silver_reads_mode_specific_delta_table(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """Read normalized lifecycle rows and make event timestamps UTC-aware."""
+    mode_root = tmp_path / "data" / "demo"
+    silver_path = mode_root / "lifecycle" / "silver"
+    silver_path.parent.mkdir(parents=True)
+    write_deltalake(
+        str(silver_path),
+        pd.DataFrame(
+            [
+                {
+                    "source_event_id": "stream-event-1",
+                    "log_id": 900001,
+                    "event_time": datetime(2026, 12, 12, 10, tzinfo=UTC),
+                    "wiki": "enwiki",
+                    "namespace": 0,
+                    "title": "Lifecycle demo page",
+                    "log_type": "move",
+                    "log_action": "move",
+                    "target_title": "Lifecycle demo new title",
+                    "topic": "wikipedia.lifecycle.demo",
+                    "partition": 0,
+                    "offset": 4,
+                }
+            ]
+        ),
+    )
+    monkeypatch.setattr(dashboard_data, "ROOT", mode_root)
+    dashboard_data.read_lifecycle_silver.clear()
+
+    events = dashboard_data.read_lifecycle_silver()
+
+    assert len(events) == 1
+    assert events.loc[0, "wiki"] == "enwiki"
+    assert events.loc[0, "log_action"] == "move"
+    assert events.loc[0, "target_title"] == "Lifecycle demo new title"
+    assert events.loc[0, "event_time"] == pd.Timestamp(
+        "2026-12-12T10:00:00Z"
+    )
+    assert events["event_time"].dt.tz is not None
+
+    dashboard_data.read_lifecycle_silver.clear()
