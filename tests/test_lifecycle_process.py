@@ -255,3 +255,20 @@ def test_stream_requires_backfill_when_progress_exists_but_silver_is_missing(
         lifecycle_module.main()
     spark.stop.assert_called_once()
 
+
+def test_failure_switch_is_rejected_in_live_mode(lifecycle_module, monkeypatch):
+    """The failure injection must never start a live Spark session."""
+    import sys
+    from unittest.mock import Mock
+
+    start_spark = Mock()
+    monkeypatch.setattr(lifecycle_module, "MODE", "live")
+    monkeypatch.setattr(lifecycle_module, "spark_session", start_spark)
+    monkeypatch.setenv("LIFECYCLE_FAIL_AFTER_BRONZE", "1")
+    monkeypatch.setattr(sys, "argv", ["lifecycle_process.py", "--once"])
+
+    with pytest.raises(SystemExit) as error:
+        lifecycle_module.main()
+    assert error.value.code == 2
+    start_spark.assert_not_called()
+

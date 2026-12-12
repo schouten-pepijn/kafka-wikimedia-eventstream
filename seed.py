@@ -140,7 +140,7 @@ def main() -> None:
             key = "invalid-fixture"
             payload = item
 
-        partition, offset = publish(kafka, key, payload)
+        partition, offset = publish(kafka, TOPIC, key, payload)
         LOGGER.info("%s partition=%d offset=%d", TOPIC, partition, offset)
 
 
