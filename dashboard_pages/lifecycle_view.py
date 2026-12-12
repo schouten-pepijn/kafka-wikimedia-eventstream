@@ -131,13 +131,42 @@ def render_lifecycle_page() -> None:
             f"to {gold_end:%Y-%m-%d %H:%M} UTC."
         )
 
+    if source == "Kafka Silver":
+        last_batch_at = (
+            progress.get("last_batch_at", "unknown")
+            if progress is not None
+            else "unknown"
+        )
+        source_coverage = (
+            f"Kafka Silver events span {source_start:%Y-%m-%d %H:%M} "
+            f"to {source_end:%Y-%m-%d %H:%M} UTC. "
+            f"Last successful lifecycle batch: {last_batch_at}."
+        )
+    else:
+        if snapshot is None:
+            st.info("No saved Action API sample is available yet.")
+            return
+        sample_start = pd.to_datetime(
+            snapshot["window_start"],
+            utc=True,
+            errors="raise",
+        )
+        sample_end = pd.to_datetime(
+            snapshot["window_end"],
+            utc=True,
+            errors="raise",
+        )
+        source_coverage = (
+            f"Action API sample window: {sample_start:%Y-%m-%d %H:%M} "
+            f"to {sample_end:%Y-%m-%d %H:%M} UTC, up to "
+            f"{snapshot.get('sample_limit_per_request', 'unknown')} events per request. "
+            f"Sample fetched at {snapshot.get('fetched_at', 'unknown time')}."
+        )
+
     st.caption(
-        f"Chart window: {start:%Y-%m-%d %H:%M} to {end:%H:%M} UTC. "
-        f"Action API sample window: {sample_start:%Y-%m-%d %H:%M} "
-        f"to {sample_end:%Y-%m-%d %H:%M} UTC, up to "
-        f"{snapshot.get('sample_limit_per_request', 'unknown')} events per request. "
-        f"{gold_coverage} These are observed spans; either source may have gaps. "
-        f"Sample fetched at {snapshot.get('fetched_at', 'unknown time')}."
+        f"Source: {source}. Chart window: {start:%Y-%m-%d %H:%M} "
+        f"to {end:%H:%M} UTC. {source_coverage} {gold_coverage} "
+        "These are observed spans; either source may have gaps."
     )
 
     if selected_gold.empty:
