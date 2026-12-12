@@ -7,7 +7,13 @@ from datetime import UTC, datetime
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
-from config import LIFECYCLE_TOPIC, ROOT, atomic_json, read_json
+from config import (
+    LIFECYCLE_LOG_TYPES,
+    LIFECYCLE_TOPIC,
+    ROOT,
+    atomic_json,
+    read_json,
+)
 from process import kafka_stream, spark_session
 
 LOGGER = logging.getLogger(__name__)
