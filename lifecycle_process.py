@@ -239,6 +239,13 @@ def main() -> None:
         if args.backfill_silver:
             backfill_silver(spark)
             return
+        # Existing progress may come from the earlier Bronze-only processor.
+        # Refuse to skip its historical records when Silver does not exist.
+        if PROGRESS_PATH.exists() and not DeltaTable.isDeltaTable(spark, str(SILVER_PATH)):
+            raise RuntimeError(
+                "Lifecycle progress exists but Silver is missing; stop all lifecycle "
+                "writers and run lifecycle_process.py --backfill-silver first."
+            )
         writer = (
             kafka_stream(spark, topic=LIFECYCLE_TOPIC)
             .writeStream.queryName("wikipedia-lifecycle-kafka-to-bronze")
