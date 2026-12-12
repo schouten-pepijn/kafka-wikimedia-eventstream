@@ -18,6 +18,85 @@ BRONZE_PATH = LIFECYCLE_ROOT / "bronze"
 CHECKPOINT_PATH = LIFECYCLE_ROOT / "checkpoint"
 PROGRESS_PATH = LIFECYCLE_ROOT / "progress.json"
 
+LIFECYCLE_PAYLOAD_SCHEMA = """
+    meta STRUCT<id:STRING,dt:STRING>,
+    id LONG,
+    timestamp LONG,
+    type STRING,
+    wiki STRING,
+    namespace INT,
+    title STRING,
+    log_id LONG,
+    log_type STRING,
+    log_action STRING
+"""
+
+
+def normalize_lifecycle(bronze: DataFrame) -> DataFrame:
+    """Parse selected RecentChanges log records into one row per event.
+
+    Keep the stream event ID and MediaWiki log ID as separate fields.
+    Preserve Kafka coordinates so each Silver row can be traced to Bronze.
+    """
+    parsed = bronze.withColumn(
+        "event",
+        F.from_json("raw_json", LIFECYCLE_PAYLOAD_SCHEMA),
+    )
+
+    metadata_id = F.trim(F.col("event.meta.id"))
+    source_event_id = F.coalesce(
+        F.when(F.length(metadata_id) > 0, metadata_id),
+        F.when(
+            F.col("event.id").isNotNull() & F.col("event.wiki").isNotNull(),
+            F.concat(
+                F.lit("rc:"),
+                F.col("event.wiki"),
+                F.lit(":"),
+                F.col("event.id").cast("string"),
+            ),
+        ),
+    )
+
+    # Prefer Wikimedia's ISO event time; fall back to its Unix timestamp.
+    event_time = F.coalesce(
+        F.try_to_timestamp(F.col("event.meta.dt")),
+        F.when(
+            F.col("event.timestamp").between(0, 4_102_444_800),
+            F.timestamp_seconds(F.col("event.timestamp")),
+        ),
+    )
+
+    selected = parsed.where(
+        (F.col("event.type") == "log")
+        & F.col("event.log_type").isin(*sorted(LIFECYCLE_LOG_TYPES))
+    )
+
+    normalized = selected.select(
+        source_event_id.alias("source_event_id"),
+        F.col("event.log_id").alias("log_id"),
+        event_time.alias("event_time"),
+        F.col("event.wiki").alias("wiki"),
+        F.col("event.namespace").alias("namespace"),
+        F.col("event.title").alias("title"),
+        F.col("event.log_type").alias("log_type"),
+        F.col("event.log_action").alias("log_action"),
+        F.get_json_object("raw_json", "$.log_params.target").alias("target_title"),
+        "topic",
+        "partition",
+        "offset",
+    )
+
+    # Drop malformed or incomplete lifecycle events instead of creating
+    # Silver rows without an identity, timestamp, or usable title.
+    return normalized.where(
+        F.col("source_event_id").isNotNull()
+        & F.col("log_id").isNotNull()
+        & F.col("event_time").isNotNull()
+        & F.col("wiki").isNotNull()
+        & F.col("title").isNotNull()
+        & (F.length(F.trim(F.col("title"))) > 0)
+    )
+
 
 def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
     """Append one Kafka microbatch to lifecycle Bronze, then save progress.
