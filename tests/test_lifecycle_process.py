@@ -130,41 +130,96 @@ def test_normalize_lifecycle_preserves_actions_and_move_target(
     assert rows_by_action["modify"]["log_type"] == "protect"
 
 
-def test_normalize_lifecycle_deduplicates_by_stream_event_id(
+def test_normalize_lifecycle_deduplicates_by_wiki_log_id(
     spark,
     lifecycle_module,
 ):
-    """Keep the lowest Kafka offset when a source event is delivered twice."""
-    event = {
-        "meta": {"id": "stream-duplicate-1", "dt": "2026-12-12T10:00:00Z"},
-        "id": 601,
-        "log_id": 1001,
-        "type": "log",
-        "log_type": "move",
-        "log_action": "move",
-        "log_params": {"target": "Current title"},
-        "wiki": "enwiki",
-        "namespace": 0,
-        "title": "Previous title",
-    }
-    payload = json.dumps(event)
+    """Deduplicate repeated actions while keeping identical IDs across wikis."""
+    def event(wiki, stream_id, log_id, rc_id):
+        return {
+            "meta": {"id": stream_id, "dt": "2026-12-12T10:00:00Z"},
+            "id": rc_id,
+            "log_id": log_id,
+            "type": "log",
+            "log_type": "move",
+            "log_action": "move",
+            "log_params": {"target": "Current title"},
+            "wiki": wiki,
+            "namespace": 0,
+            "title": "Previous title",
+        }
+
     bronze = spark.createDataFrame(
         [
             {
-                "raw_json": payload,
+                "raw_json": json.dumps(source_event),
                 "topic": "wikipedia.lifecycle.live",
                 "partition": 0,
                 "offset": offset,
             }
-            for offset in (20, 19)
+            for offset, source_event in [
+                (20, event("enwiki", "stream-en-later", 1001, 601)),
+                (19, event("enwiki", "stream-en-earlier", 1001, 602)),
+                (21, event("nlwiki", "stream-nl", 1001, 603)),
+            ]
         ]
     )
 
     rows = lifecycle_module.normalize_lifecycle(bronze).collect()
+    rows_by_wiki = {row["wiki"]: row for row in rows}
 
-    assert len(rows) == 1
-    assert rows[0]["source_event_id"] == "stream-duplicate-1"
-    assert rows[0]["offset"] == 19
+    assert len(rows) == 2
+    assert rows_by_wiki["enwiki"]["source_event_id"] == "stream-en-earlier"
+    assert rows_by_wiki["enwiki"]["offset"] == 19
+    assert rows_by_wiki["nlwiki"]["source_event_id"] == "stream-nl"
+    assert rows_by_wiki["nlwiki"]["log_id"] == 1001
+
+
+def test_normalize_lifecycle_falls_back_when_stream_event_id_is_missing(
+    spark,
+    lifecycle_module,
+):
+    """Use available source IDs, then wiki and log ID, when meta.id is absent."""
+    source_events = [
+        {
+            "meta": {"dt": "2026-12-12T10:00:00Z"},
+            "id": 701,
+            "log_id": 1101,
+            "type": "log",
+            "log_type": "delete",
+            "log_action": "delete",
+            "wiki": "enwiki",
+            "title": "Event with recent change ID",
+        },
+        {
+            "meta": {"dt": "2026-12-12T10:00:00Z"},
+            "log_id": 1102,
+            "type": "log",
+            "log_type": "delete",
+            "log_action": "delete",
+            "wiki": "nlwiki",
+            "title": "Event with only log ID",
+        },
+    ]
+    bronze = spark.createDataFrame(
+        [
+            {
+                "raw_json": json.dumps(event),
+                "topic": "wikipedia.lifecycle.live",
+                "partition": 0,
+                "offset": offset,
+            }
+            for offset, event in enumerate(source_events)
+        ]
+    )
+
+    rows = lifecycle_module.normalize_lifecycle(bronze).collect()
+    ids_by_log = {row["log_id"]: row["source_event_id"] for row in rows}
+
+    assert ids_by_log == {
+        1101: "rc:enwiki:701",
+        1102: "log:nlwiki:1102",
+    }
 
 
 def test_silver_backfill_and_later_batch_are_idempotent(
@@ -176,7 +231,7 @@ def test_silver_backfill_and_later_batch_are_idempotent(
     monkeypatch.setattr(lifecycle_module, "BRONZE_PATH", bronze_path)
     monkeypatch.setattr(lifecycle_module, "SILVER_PATH", silver_path)
     event = {
-        "meta": {"id": "stream-backfill", "dt": "2026-12-12T10:00:00Z"},
+        "meta": {"id": "stream-backfill-first", "dt": "2026-12-12T10:00:00Z"},
         "id": 601, "log_id": 1001, "type": "log", "log_type": "move",
         "log_action": "move", "wiki": "enwiki", "title": "Previous title",
     }
@@ -190,11 +245,23 @@ def test_silver_backfill_and_later_batch_are_idempotent(
     batch(19).write.format("delta").save(str(bronze_path))
     lifecycle_module.backfill_silver(spark)
     lifecycle_module.backfill_silver(spark)
-    lifecycle_module.write_silver(spark, lifecycle_module.normalize_lifecycle(batch(20)))
+    later_delivery = {
+        **event,
+        "meta": {"id": "stream-backfill-redelivery", "dt": "2026-12-12T10:00:00Z"},
+    }
+    redelivery = spark.createDataFrame([{
+        "raw_json": json.dumps(later_delivery),
+        "topic": "wikipedia.lifecycle.demo",
+        "partition": 0,
+        "offset": 20,
+    }])
+    lifecycle_module.write_silver(
+        spark, lifecycle_module.normalize_lifecycle(redelivery)
+    )
 
     rows = spark.read.format("delta").load(str(silver_path)).collect()
     assert len(rows) == 1
-    assert rows[0]["source_event_id"] == "stream-backfill"
+    assert rows[0]["source_event_id"] == "stream-backfill-first"
     assert rows[0]["offset"] == 19
 
 

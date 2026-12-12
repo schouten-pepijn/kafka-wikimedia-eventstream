@@ -43,11 +43,12 @@ LIFECYCLE_PAYLOAD_SCHEMA = """
 
 
 def normalize_lifecycle(bronze: DataFrame) -> DataFrame:
-    """Parse selected RecentChanges log records into one row per event.
+    """Parse selected RecentChanges log records into one row per log action.
 
-    Keep the stream event ID and MediaWiki log ID as separate fields.
+    Store one row per MediaWiki log action, identified by (wiki, log_id).
+    Keep the stream event ID as a trace identifier, not as the table key.
     Preserve Kafka coordinates so each Silver row can be traced to Bronze.
-    For duplicate stream event IDs, keep the lowest Kafka partition and offset.
+    For duplicate (wiki, log_id) pairs, keep the lowest Kafka partition and offset.
     """
     parsed = bronze.withColumn(
         "event",
@@ -64,6 +65,15 @@ def normalize_lifecycle(bronze: DataFrame) -> DataFrame:
                 F.col("event.wiki"),
                 F.lit(":"),
                 F.col("event.id").cast("string"),
+            ),
+        ),
+        F.when(
+            F.col("event.wiki").isNotNull() & F.col("event.log_id").isNotNull(),
+            F.concat(
+                F.lit("log:"),
+                F.col("event.wiki"),
+                F.lit(":"),
+                F.col("event.log_id").cast("string"),
             ),
         ),
     )
@@ -108,9 +118,9 @@ def normalize_lifecycle(bronze: DataFrame) -> DataFrame:
         & (F.length(F.trim(F.col("title"))) > 0)
     )
 
-    # A replay can expose the same source event at more than one Kafka offset.
-    # Use Kafka coordinates as a deterministic tie-breaker for the kept copy.
-    event_order = Window.partitionBy("source_event_id").orderBy(
+    # A lifecycle log action may be redelivered with a different stream event ID.
+    # Wiki plus log ID is the stable action key; keep its earliest Kafka copy.
+    event_order = Window.partitionBy("wiki", "log_id").orderBy(
         "partition",
         "offset",
     )
@@ -131,13 +141,14 @@ def write_silver(spark: SparkSession, events: DataFrame) -> None:
         events.write.format("delta").mode("append").save(destination)
         return
 
-    # Retries and repeated source events match the existing event ID.
+    # Retries and redeliveries match the source log action, even if its stream
+    # event ID changed between deliveries.
     (
         DeltaTable.forPath(spark, destination)
         .alias("target")
         .merge(
             events.alias("incoming"),
-            "target.source_event_id = incoming.source_event_id",
+            "target.wiki = incoming.wiki AND target.log_id = incoming.log_id",
         )
         .whenNotMatchedInsertAll()
         .execute()
