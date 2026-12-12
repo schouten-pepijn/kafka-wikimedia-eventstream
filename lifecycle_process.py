@@ -1,4 +1,4 @@
-"""Write lifecycle Kafka records to an isolated Bronze Delta table."""
+"""Write lifecycle Kafka records to isolated Bronze and Silver Delta tables."""
 
 import argparse
 import logging
