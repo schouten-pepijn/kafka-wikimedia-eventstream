@@ -16,6 +16,7 @@ if not BOOTSTRAP:
 
 # Derive the topic and local output folder from the selected mode.
 TOPIC = f"wikipedia.recentchange.{MODE}"
+LIFECYCLE_TOPIC = f"wikipedia.lifecycle.{MODE}"
 ROOT = Path(os.environ.get("DATA_DIR", "data")).resolve() / MODE
 
 # The collector keeps only these wikis and change types for the dashboard.
@@ -25,6 +26,7 @@ WIKIS = frozenset(
     if wiki.strip()
 )
 EDIT_TYPES = frozenset({"edit", "new"})
+LIFECYCLE_LOG_TYPES = frozenset({"move", "protect", "delete"})
 
 
 def atomic_json(path: Path, value: dict[str, object]) -> None:
