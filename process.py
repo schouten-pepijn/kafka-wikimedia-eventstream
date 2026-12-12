@@ -148,16 +148,14 @@ def delay_aggregate_columns(
     prefix: str,
 ) -> list[Column]:
     """Build Spark aggregates for nonnegative delay percentiles and coverage."""
-    delay_seconds = (
-        F.unix_micros(end_time) - F.unix_micros(start_time)
-    ) / F.lit(1_000_000.0)
+    delay_seconds = (F.unix_micros(end_time) - F.unix_micros(start_time)) / F.lit(
+        1_000_000.0
+    )
     valid_delay = F.when(delay_seconds >= 0, delay_seconds)
 
     return [
         F.count(valid_delay).alias(f"{prefix}_sample_count"),
-        F.count(F.when(delay_seconds < 0, F.lit(1))).alias(
-            f"{prefix}_negative_count"
-        ),
+        F.count(F.when(delay_seconds < 0, F.lit(1))).alias(f"{prefix}_negative_count"),
         F.percentile_approx(
             valid_delay,
             [0.5, 0.95],

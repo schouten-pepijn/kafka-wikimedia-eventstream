@@ -33,7 +33,7 @@ RUN apt-get update \
 
 RUN uv sync --frozen --no-install-project --no-default-groups --group spark
 
-COPY config.py process.py ./
+COPY config.py process.py lifecycle_process.py ./
 
 CMD ["python", "process.py"]
 
@@ -45,7 +45,7 @@ ARG TASK_VERSION=3.53.1
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && curl --fail --silent --show-error --location https://taskfile.dev/install.sh \
-        --output /tmp/install-task.sh \
+    --output /tmp/install-task.sh \
     && sh /tmp/install-task.sh -d -b /usr/local/bin "v${TASK_VERSION}" \
     && task --version \
     && rm /tmp/install-task.sh \
