@@ -436,7 +436,7 @@ def spark_session(*, with_kafka: bool = True) -> SparkSession:
     return spark
 
 
-def kafka_stream(spark: SparkSession) -> DataFrame:
+def kafka_stream(spark: SparkSession, topic: str = TOPIC) -> DataFrame:
     """Create a streaming DataFrame with Kafka coordinates and raw event text.
 
     ``startingOffsets=earliest`` applies when Spark first starts without a
@@ -463,7 +463,7 @@ def kafka_stream(spark: SparkSession) -> DataFrame:
     return (
         spark.readStream.format("kafka")
         .option("kafka.bootstrap.servers", BOOTSTRAP)
-        .option("subscribe", TOPIC)
+        .option("subscribe", topic)
         .option("startingOffsets", "earliest")
         .option("failOnDataLoss", "true")
         .option("includeHeaders", "true")
