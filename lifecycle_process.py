@@ -4,7 +4,7 @@ import argparse
 import logging
 from datetime import UTC, datetime
 
-from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
 from config import LIFECYCLE_TOPIC, ROOT, atomic_json, read_json
