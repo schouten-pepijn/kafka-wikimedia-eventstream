@@ -26,6 +26,8 @@ from tenacity import (
 from config import (
     BOOTSTRAP,
     EDIT_TYPES,
+    LIFECYCLE_LOG_TYPES,
+    LIFECYCLE_TOPIC,
     MODE,
     ROOT,
     TOPIC,
@@ -163,9 +165,31 @@ def handle_sse(event: ServerSentEvent, producer: Producer) -> bool:
         LOGGER.warning("Skipping a Wikimedia payload with invalid change fields")
         return True
 
-    # Valid events outside our filters are still handled, so the cursor can advance.
-    if wiki in WIKIS and change_type in EDIT_TYPES and title.strip():
+    # Ignore events outside our selected wikis or without a usable page title.
+    if wiki not in WIKIS or not title.strip():
+        return True
+
+    # Keep page edits on their existing topic and key scheme.
+    if change_type in EDIT_TYPES:
         publish(producer, TOPIC, f"{wiki}:{title}", event.data)
+    elif change_type == "log":
+        # Send only the lifecycle log categories used by the dashboard.
+        log_type = payload.get("log_type")
+        if not isinstance(log_type, str) or log_type not in LIFECYCLE_LOG_TYPES:
+            return True
+
+        # A log ID uniquely identifies this lifecycle record within its wiki.
+        log_id = payload.get("log_id")
+        if isinstance(log_id, bool) or not isinstance(log_id, int):
+            LOGGER.warning("Skipping a lifecycle log with an invalid log_id")
+            return True
+
+        publish(
+            producer,
+            LIFECYCLE_TOPIC,
+            f"{wiki}:log:{log_id}",
+            event.data,
+        )
 
     return True
 
