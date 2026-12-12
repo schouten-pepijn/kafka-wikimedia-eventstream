@@ -215,3 +215,70 @@ def test_closed_stream_reconnects_with_last_handled_cursor(
     assert json.loads(cursor_file.read_text(encoding="utf-8")) == {
         "last_event_id": "resume-123"
     }
+
+
+@pytest.mark.parametrize(
+    ("log_type", "log_action"),
+    [
+        ("move", "move"),
+        ("protect", "protect"),
+        ("delete", "delete"),
+        ("delete", "restore"),
+    ],
+)
+def test_selected_lifecycle_log_is_published_to_lifecycle_topic(
+    monkeypatch: pytest.MonkeyPatch,
+    log_type: str,
+    log_action: str,
+) -> None:
+    """Send selected move, protection, deletion, and restore logs separately."""
+    publish_mock = Mock()
+    monkeypatch.setattr(producer, "publish", publish_mock)
+    kafka_producer = Mock()
+
+    payload = json.dumps(
+        {
+            "wiki": "enwiki",
+            "type": "log",
+            "title": "Gridley, Kansas",
+            "log_id": 12345,
+            "log_type": log_type,
+            "log_action": log_action,
+            "log_params": {"example": "preserved"},
+        }
+    )
+    event = ServerSentEvent(event="message", data=payload, id="rc-12345")
+
+    handled = producer.handle_sse(event, kafka_producer)
+
+    assert handled is True
+    publish_mock.assert_called_once_with(
+        kafka_producer,
+        producer.LIFECYCLE_TOPIC,
+        "enwiki:log:12345",
+        payload,
+    )
+
+
+def test_unselected_lifecycle_log_is_not_published(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ignore unrelated log categories without sending them to Kafka."""
+    publish_mock = Mock()
+    monkeypatch.setattr(producer, "publish", publish_mock)
+    payload = json.dumps(
+        {
+            "wiki": "enwiki",
+            "type": "log",
+            "title": "User:Example",
+            "log_id": 12346,
+            "log_type": "block",
+            "log_action": "block",
+        }
+    )
+    event = ServerSentEvent(event="message", data=payload, id="rc-12346")
+
+    handled = producer.handle_sse(event, Mock())
+
+    assert handled is True
+    publish_mock.assert_not_called()
