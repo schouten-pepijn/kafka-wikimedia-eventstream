@@ -192,7 +192,12 @@ def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
                 },
             },
         )
-        LOGGER.info("Processed lifecycle batch=%s bronze_records=%s normalized_events=%s", batch_id, bronze_records, normalized_events)
+        LOGGER.info(
+            "Processed lifecycle batch=%s bronze_records=%s normalized_events=%s",
+            batch_id,
+            bronze_records,
+            normalized_events,
+        )
     finally:
         events.unpersist()
 
@@ -209,7 +214,8 @@ def backfill_silver(spark: SparkSession) -> None:
     events = normalize_lifecycle(bronze).persist()
     try:
         count = events.count()
-        if count:
+        # An empty Silver table also records that existing Bronze was reviewed.
+        if count or not DeltaTable.isDeltaTable(spark, str(SILVER_PATH)):
             write_silver(spark, events)
         LOGGER.info("Lifecycle Bronze backfill complete normalized_events=%s", count)
     finally:
