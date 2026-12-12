@@ -166,3 +166,70 @@ def test_normalize_lifecycle_deduplicates_by_stream_event_id(
     assert rows[0]["source_event_id"] == "stream-duplicate-1"
     assert rows[0]["offset"] == 19
 
+
+def test_silver_backfill_and_later_batch_are_idempotent(
+    spark, lifecycle_module, tmp_path, monkeypatch
+):
+    """Backfill existing Bronze and keep one Silver row across repeat writes."""
+    bronze_path = tmp_path / "bronze"
+    silver_path = tmp_path / "silver"
+    monkeypatch.setattr(lifecycle_module, "BRONZE_PATH", bronze_path)
+    monkeypatch.setattr(lifecycle_module, "SILVER_PATH", silver_path)
+    event = {
+        "meta": {"id": "stream-backfill", "dt": "2026-12-12T10:00:00Z"},
+        "id": 601, "log_id": 1001, "type": "log", "log_type": "move",
+        "log_action": "move", "wiki": "enwiki", "title": "Previous title",
+    }
+    payload = json.dumps(event)
+    def batch(offset):
+        return spark.createDataFrame([{
+            "raw_json": payload, "topic": "wikipedia.lifecycle.demo",
+            "partition": 0, "offset": offset,
+        }])
+
+    batch(19).write.format("delta").save(str(bronze_path))
+    lifecycle_module.backfill_silver(spark)
+    lifecycle_module.backfill_silver(spark)
+    lifecycle_module.write_silver(spark, lifecycle_module.normalize_lifecycle(batch(20)))
+
+    rows = spark.read.format("delta").load(str(silver_path)).collect()
+    assert len(rows) == 1
+    assert rows[0]["source_event_id"] == "stream-backfill"
+    assert rows[0]["offset"] == 19
+
+
+def test_retry_after_silver_failure_does_not_duplicate_bronze(
+    spark, lifecycle_module, tmp_path, monkeypatch
+):
+    """Retry the same batch after a Silver failure and check both tables."""
+    bronze_path = tmp_path / "bronze"
+    silver_path = tmp_path / "silver"
+    progress_path = tmp_path / "progress.json"
+    monkeypatch.setattr(lifecycle_module, "BRONZE_PATH", bronze_path)
+    monkeypatch.setattr(lifecycle_module, "SILVER_PATH", silver_path)
+    monkeypatch.setattr(lifecycle_module, "PROGRESS_PATH", progress_path)
+    event = {
+        "meta": {"id": "stream-retry", "dt": "2026-12-12T10:00:00Z"},
+        "id": 601, "log_id": 1001, "type": "log", "log_type": "move",
+        "log_action": "move", "wiki": "enwiki", "title": "Previous title",
+    }
+    batch = spark.createDataFrame([{
+        "raw_json": json.dumps(event), "topic": "wikipedia.lifecycle.demo",
+        "partition": 0, "offset": 4,
+    }])
+    original_write = lifecycle_module.write_silver
+    def fail_write(_spark, _events):
+        raise RuntimeError("Injected Silver failure")
+
+    monkeypatch.setattr(lifecycle_module, "write_silver", fail_write)
+    with pytest.raises(RuntimeError, match="Injected Silver failure"):
+        lifecycle_module.write_bronze_batch(batch, 0)
+    assert not progress_path.exists()
+
+    monkeypatch.setattr(lifecycle_module, "write_silver", original_write)
+    lifecycle_module.write_bronze_batch(batch, 0)
+    assert spark.read.format("delta").load(str(bronze_path)).count() == 1
+    assert spark.read.format("delta").load(str(silver_path)).count() == 1
+    progress = json.loads(progress_path.read_text(encoding="utf-8"))
+    assert progress["next_offsets"][lifecycle_module.LIFECYCLE_TOPIC]["0"] == 5
+

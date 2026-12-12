@@ -4,7 +4,8 @@ import argparse
 import logging
 from datetime import UTC, datetime
 
-from pyspark.sql import DataFrame, Window
+from delta.tables import DeltaTable
+from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 
 from config import (
@@ -21,6 +22,7 @@ LOGGER = logging.getLogger(__name__)
 # Keep lifecycle data and recovery state separate from the edit pipeline.
 LIFECYCLE_ROOT = ROOT / "lifecycle"
 BRONZE_PATH = LIFECYCLE_ROOT / "bronze"
+SILVER_PATH = LIFECYCLE_ROOT / "silver"
 CHECKPOINT_PATH = LIFECYCLE_ROOT / "checkpoint"
 PROGRESS_PATH = LIFECYCLE_ROOT / "progress.json"
 
@@ -118,27 +120,41 @@ def normalize_lifecycle(bronze: DataFrame) -> DataFrame:
     )
 
 
-def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
-    """Append one Kafka microbatch to lifecycle Bronze, then save progress.
+def write_silver(spark: SparkSession, events: DataFrame) -> None:
+    """Insert lifecycle events that are not already present in Silver."""
+    destination = str(SILVER_PATH)
 
-    The Delta transaction ID makes a retried batch safe to write again.
-    Progress is saved only after the Bronze write succeeds.
-    """
+    # The first nonempty batch creates the table.
+    if not DeltaTable.isDeltaTable(spark, destination):
+        events.write.format("delta").mode("append").save(destination)
+        return
+
+    # Retries and repeated source events match the existing event ID.
+    (
+        DeltaTable.forPath(spark, destination)
+        .alias("target")
+        .merge(
+            events.alias("incoming"),
+            "target.source_event_id = incoming.source_event_id",
+        )
+        .whenNotMatchedInsertAll()
+        .execute()
+    )
+
+
+def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
+    """Write Bronze and Silver before saving a successful batch's progress."""
     partition_summaries = (
         batch.groupBy("partition")
-        .agg(
-            F.count(F.lit(1)).alias("records"),
-            F.max("offset").alias("max_offset"),
-        )
+        .agg(F.count(F.lit(1)).alias("records"), F.max("offset").alias("max_offset"))
         .collect()
     )
     bronze_records = sum(int(row["records"]) for row in partition_summaries)
-
     if bronze_records == 0:
         return
 
     bronze = batch.withColumn("bronze_at", F.current_timestamp())
-
+    # A retried batch retains its checkpoint batch ID and Delta transaction ID.
     (
         bronze.write.format("delta")
         .mode("append")
@@ -147,54 +163,82 @@ def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
         .save(str(BRONZE_PATH))
     )
 
-    previous = read_json(PROGRESS_PATH, {})
-    next_offsets = previous.get("next_offsets", {})
-    if not isinstance(next_offsets, dict):
-        raise TypeError("lifecycle progress 'next_offsets' must be an object")
+    events = normalize_lifecycle(bronze).persist()
+    try:
+        normalized_events = events.count()
+        if normalized_events:
+            write_silver(bronze.sparkSession, events)
 
-    topic_offsets = next_offsets.get(LIFECYCLE_TOPIC, {})
-    if not isinstance(topic_offsets, dict):
-        raise TypeError("lifecycle progress topic offsets must be an object")
+        previous = read_json(PROGRESS_PATH, {})
+        next_offsets = previous.get("next_offsets", {})
+        if not isinstance(next_offsets, dict):
+            raise TypeError("lifecycle progress 'next_offsets' must be an object")
+        topic_offsets = next_offsets.get(LIFECYCLE_TOPIC, {})
+        if not isinstance(topic_offsets, dict):
+            raise TypeError("lifecycle progress topic offsets must be an object")
+        for row in partition_summaries:
+            topic_offsets[str(row["partition"])] = int(row["max_offset"]) + 1
+        next_offsets[LIFECYCLE_TOPIC] = topic_offsets
+        atomic_json(
+            PROGRESS_PATH,
+            {
+                "topic": LIFECYCLE_TOPIC,
+                "next_offsets": next_offsets,
+                "last_successful_batch_id": batch_id,
+                "last_batch_at": datetime.now(UTC).isoformat(),
+                "last_batch_counts": {
+                    "bronze_records": bronze_records,
+                    "normalized_events": normalized_events,
+                },
+            },
+        )
+        LOGGER.info("Processed lifecycle batch=%s bronze_records=%s normalized_events=%s", batch_id, bronze_records, normalized_events)
+    finally:
+        events.unpersist()
 
-    # Store the next offset to read, rather than the last offset just written.
-    for row in partition_summaries:
-        topic_offsets[str(row["partition"])] = int(row["max_offset"]) + 1
 
-    next_offsets[LIFECYCLE_TOPIC] = topic_offsets
+def backfill_silver(spark: SparkSession) -> None:
+    """Merge the current Bronze snapshot into Silver without changing offsets.
 
-    atomic_json(
-        PROGRESS_PATH,
-        {
-            "topic": LIFECYCLE_TOPIC,
-            "next_offsets": next_offsets,
-            "last_successful_batch_id": batch_id,
-            "last_batch_at": datetime.now(UTC).isoformat(),
-            "last_batch_counts": {"bronze_records": bronze_records},
-        },
-    )
-
-    LOGGER.info(
-        "Saved lifecycle batch=%s bronze_records=%s offsets=%s",
-        batch_id,
-        bronze_records,
-        topic_offsets,
-    )
+    Run with the lifecycle stream stopped: only one writer may use Silver.
+    Repeated backfills safely ignore event IDs already present in Silver.
+    """
+    if not DeltaTable.isDeltaTable(spark, str(BRONZE_PATH)):
+        raise FileNotFoundError(f"Lifecycle Bronze table not found: {BRONZE_PATH}")
+    bronze = spark.read.format("delta").load(str(BRONZE_PATH))
+    events = normalize_lifecycle(bronze).persist()
+    try:
+        count = events.count()
+        if count:
+            write_silver(spark, events)
+        LOGGER.info("Lifecycle Bronze backfill complete normalized_events=%s", count)
+    finally:
+        events.unpersist()
 
 
 def main() -> None:
-    """Run the isolated Kafka-to-lifecycle-Bronze stream."""
+    """Run the lifecycle stream or backfill Silver from existing Bronze."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
         "--once",
         action="store_true",
         help="Process currently available Kafka records, then exit",
     )
+    modes.add_argument(
+        "--backfill-silver",
+        action="store_true",
+        help="Merge existing Bronze into Silver with the lifecycle stream stopped",
+    )
     args = parser.parse_args()
 
     LIFECYCLE_ROOT.mkdir(parents=True, exist_ok=True)
-    spark = spark_session()
+    spark = spark_session(with_kafka=not args.backfill_silver)
 
     try:
+        if args.backfill_silver:
+            backfill_silver(spark)
+            return
         writer = (
             kafka_stream(spark, topic=LIFECYCLE_TOPIC)
             .writeStream.queryName("wikipedia-lifecycle-kafka-to-bronze")
