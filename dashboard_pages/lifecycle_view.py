@@ -5,6 +5,7 @@ import logging
 import pandas as pd
 import streamlit as st
 
+from config import MODE
 from dashboard_data import (
     read_gold,
     read_lifecycle_progress,
@@ -24,11 +25,14 @@ def render_lifecycle_page() -> None:
         "Captured history can have gaps."
     )
 
-    source = st.radio(
-        "Lifecycle data source",
-        options=["Kafka Silver", "Action API sample"],
-        horizontal=True,
-    )
+    # Demo can also explore a bounded API sample; live follows the Kafka stream.
+    source = "Kafka Silver"
+    if MODE == "demo":
+        source = st.radio(
+            "Lifecycle data source",
+            options=["Kafka Silver", "Action API sample"],
+            horizontal=True,
+        )
 
     try:
         gold = read_gold()
