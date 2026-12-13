@@ -30,6 +30,11 @@ The `--replay` path is separate: it reads Bronze Delta files and rebuilds
 isolated Silver and Gold tables without reading Kafka or using the streaming
 checkpoint.
 
+This walkthrough follows the edit pipeline. The lifecycle processor has its
+own topic, Bronze and Silver tables, checkpoint, and progress snapshot. It also
+uses a 15-second trigger in continuous mode. The dashboard refresh interval
+and its cached reads are separate from the Spark trigger.
+
 ## 1. Start with a repeatable demo
 
 Run these commands from host PowerShell in the repository root:

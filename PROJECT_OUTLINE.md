@@ -85,7 +85,7 @@ The demo and live modes use separate Kafka topics and local data roots. The stre
 | Processing | PySpark 4.0.1 and Java 17 | Checkpointed stream processing and transformations |
 | Kafka connector | Spark Kafka connector 4.0.1 for Scala 2.13 | Spark's Kafka source integration |
 | Storage | Delta Lake 4.0.0 on local disk | Bronze, Silver, and Gold tables |
-| Dashboard | Streamlit, pandas, and `deltalake` | Explore Gold activity and event-level Silver revisions/size changes, show pipeline health; refresh fragment every 5 seconds with Gold and Silver reads cached for up to 10 seconds |
+| Dashboard | Streamlit, pandas, and `deltalake` | Explore Gold activity and event-level Silver revisions/size changes, show pipeline health; refresh the active page every 10 seconds with Gold and Silver reads cached for up to 10 seconds |
 | Local runtime | Docker Compose and Dev Containers | Run Kafka and develop in a consistent environment |
 | Task runner | Task 3.53.1 and `Taskfile.yml` | Repeatable shortcuts for setup, Kafka, demo, Spark, dashboard, and progress tasks |
 | Tests | pytest | Producer retry, event-handling, and cursor behavior |
@@ -149,7 +149,7 @@ For each group affected by a new batch, the application recomputes counts from a
 
 - On the first run for a mode, Spark starts from the earliest retained Kafka offsets. Later runs resume from the checkpoint under that mode's data root.
 - Bronze appends use a stable transaction application ID and Spark's batch ID as the Delta transaction version. If intentionally starting from a fresh checkpoint while reusing the same Bronze table, the transaction namespace must also be considered; the code supports `BRONZE_TXN_APP_ID` for a deliberate new namespace.
-- Silver is keyed by event ID. Gold is merged by its four grouping keys.
+- Silver is keyed by event ID. Gold is merged by its five grouping keys: minute_utc, wiki, namespace, title, and change_type.
 - Bronze, Silver, and Gold commit independently; there is no single transaction spanning all three tables. If a failure occurs between writes, a retried batch is expected to converge through the Bronze transaction identity, Silver event-ID merge, and absolute Gold recomputation.
 - Keep one Spark writer per mode/checkpoint at a time. The continuous job and `--once` share the same checkpoint and output paths.
 - Do not delete only a checkpoint and restart against the same output state without understanding reused batch IDs and Delta transaction identities. Use an isolated output/checkpoint for a rebuild.
@@ -209,7 +209,7 @@ Local event data, cursor files, checkpoints, Delta tables, and local implementat
 - An isolated Spark run over the demo stream: 8 Bronze rows, 5 unique Silver events, and 4 Gold groups with 5 total changes and 1 bot change.
 - A late-event check that updated the affected Gold bucket in its original UTC minute.
 - Repeated Silver and Gold writes that preserved the same final counts.
-- `dashboard.py` reads the Gold Delta table, enriched event-level Silver, `progress.json`, and Kafka retained offset bounds. Page-scope choices are Articles, Talk pages, Other pages, and All captured pages; users can also filter by wiki and choose a time range from the last hour through all available dates. It shows filtered activity metrics, a UTC minute chart, namespace-labelled top pages, and health signals. The extension adds a recent 50-event revisions table and a signed size-change distribution using all filtered edits with known deltas; Gold and Silver reads are cached for up to 10 seconds. The dashboard fragment reruns every 5 seconds.
+- `dashboard.py` reads the Gold Delta table, enriched event-level Silver, `progress.json`, and Kafka retained offset bounds. Page-scope choices are Articles, Talk pages, Other pages, and All captured pages; users can also filter by wiki and choose a time range from the last hour through all available dates. It shows filtered activity metrics, a UTC minute chart, namespace-labelled top pages, and health signals. The extension adds a recent 50-event revisions table and a signed size-change distribution using all filtered edits with known deltas; Gold and Silver reads are cached for up to 10 seconds. The dashboard fragment reruns every 10 seconds.
 - All available dates means all events currently present in Gold; it does not guarantee complete history. The dashboard shows the observed Gold time span and explains that gaps may exist. Zero-valued chart minutes mean no captured changes and can include capture gaps. Custom namespace IDs display numerically unless a wiki-specific label is configured. The Kafka backlog remains an estimate from retained offset bounds and Spark progress, not consumer-group lag.
 - The demo-only `FAIL_AFTER_BRONZE=1` recovery exercise passed: batch 5 failed after Bronze committed while progress stayed at next offset 10/batch 4; retry with the same checkpoint advanced to next offset 11/batch 5. The `demo-f` event appeared once in Bronze, Silver, and Gold. A fresh Bronze replay matched streaming Silver and Gold with zero differences.
 - The dashboard Docker image was built and run through Compose, and the user opened it at `http://localhost:8501`. The user confirmed live top-page rows and ongoing refresh. In one five-minute measurement, approximate backlog fell from 520 to 306 and newest-event age improved from about 4m49s to 2m36s. In a later nearly seven-minute one-partition trial, backlog fell from 347 to 320. After restoring two shuffle partitions, Kafka advanced 992 offsets and Spark advanced 1,430 over 8m20s; backlog fell from 851 to 413 and newest-event age from about 7m19s to 3m14s. These samples show net catch-up, not a sustained performance guarantee.
@@ -259,7 +259,7 @@ The following observations have been recorded during incremental development:
 
 ### Completed milestone — Dashboard
 
-`dashboard.py` reads committed Gold data, the progress snapshot, and Kafka's retained offset bounds without joining Spark's consumer group. Compose builds and runs the dashboard image, shares `data/` as a read-only mount, and exposes it on `127.0.0.1:8501`. The dashboard offers Articles, Talk pages, Other pages, and All captured pages scopes, plus wiki and event-time filters. Its choices include all available dates; this means the current Gold contents and does not imply complete historical coverage. It displays filtered activity metrics, a UTC minute chart, and top pages with namespace labels, alongside Spark freshness and estimated Kafka backlog. The fragment reruns every five seconds and Gold reads are cached for up to 10 seconds. Spark's continuous query uses a 15-second processing-time trigger, so the dashboard is near-real-time when the pipeline is active, not strict real-time.
+`dashboard.py` reads committed Gold data, the progress snapshot, and Kafka's retained offset bounds without joining Spark's consumer group. Compose builds and runs the dashboard image, shares `data/` as a read-only mount, and exposes it on `127.0.0.1:8501`. The dashboard offers Articles, Talk pages, Other pages, and All captured pages scopes, plus wiki and event-time filters. Its choices include all available dates; this means the current Gold contents and does not imply complete historical coverage. It displays filtered activity metrics, a UTC minute chart, and top pages with namespace labels, alongside Spark freshness and estimated Kafka backlog. The fragment reruns every 10 seconds and Gold reads are cached for up to 10 seconds. Spark's continuous query uses a 15-second processing-time trigger, so the dashboard is near-real-time when the pipeline is active, not strict real-time.
 
 **Verified:**
 
@@ -268,7 +268,7 @@ The following observations have been recorded during incremental development:
 - The user confirmed live-mode top-page rows and observed dashboard updates while Spark processed live data.
 - The explorer controls filter Articles, Talk pages, Other pages, or All captured pages; one wiki or all wikis; and the last hour, 6 hours, 24 hours, 7 days, or all available dates. Activity metrics and the top-pages table follow the selected filters.
 - Namespace labels make standard namespaces readable and show unknown namespaces explicitly. Custom namespace IDs use numeric labels unless a wiki-specific name is configured.
-- The page explains that the observed Gold span may contain gaps, that zero minutes can include capture gaps, and that all available dates does not guarantee complete history. Gold reads are cached for up to 10 seconds while the page fragment reruns every 5 seconds.
+- The page explains that the observed Gold span may contain gaps, that zero minutes can include capture gaps, and that all available dates does not guarantee complete history. Gold reads are cached for up to 10 seconds while the page fragment reruns every 10 seconds.
 - The dashboard's Kafka query uses a separate temporary client and does not subscribe or commit offsets.
 
 **Optional live operations demonstrations:**
@@ -335,7 +335,7 @@ This order prioritizes a useful new analysis, then fields already retained in Br
 
 ### Dashboard organization implementation plan
 
-The dashboard organizes activity, page exploration, pageviews, and pipeline health into three navigable pages using Streamlit's `st.Page` and `st.navigation` API. The Kafka and Spark pipeline remains independent of the dashboard. Filters are shared across Activity and Page explorer; time ranges include the full UTC minute at their starting boundary.
+The dashboard organizes activity, page exploration, pipeline health, and lifecycle analysis into four navigable pages using Streamlit's `st.Page` and `st.navigation` API. The Kafka and Spark pipeline remains independent of the dashboard. Filters are shared across Activity and Page explorer; time ranges include the full UTC minute at their starting boundary.
 
 Target layout:
 
@@ -346,6 +346,7 @@ dashboard_pages/
   activity.py                 # Summary metrics, changes by minute, most changed pages
   page_explorer.py            # Recent revisions, revision links, edit sizes, pageviews
   pipeline_health.py          # Current health metrics and batch history
+  lifecycle_view.py           # Lifecycle events and capture health
 ```
 
 Implementation steps:
@@ -355,10 +356,10 @@ Implementation steps:
 3. **Implemented (2026-12-11):** Recent revisions, revision links, size changes, and pageviews live in `dashboard_pages/page_explorer.py`, which reuses the filter controls.
 4. **Implemented (2026-12-11):** Spark/Kafka status and batch history live in `dashboard_pages/pipeline_health.py`, which reads progress through `dashboard_data.py`.
 5. **Implemented (2026-12-11):** `dashboard.py` provides navigation and the mode indicator. Activity and Page explorer share filter values across pages.
-6. **Implemented (2026-12-11):** Wrap each active page's content in its own five-second Streamlit fragment. Each page loads only its required data; the existing ten-second Delta cache and pageviews cache remain unchanged.
-7. **Partially verified (2026-12-11):** The user reported that the dashboard worked after the navigation refactor and again after the audit fixes. Focused dashboard and pageviews checks passed (10 tests). The mode and individual features covered by the latest browser check were not specified, so explicit demo and live checks of all three pages, shared filters, revision links, pageviews, and refreshing pipeline health remain open.
+6. **Implemented (2026-12-11):** Wrap each active page's content in a Streamlit fragment. The current refresh interval is 10 seconds; Delta and pageviews readers use their own cache durations.
+7. **Partially verified (2026-12-11):** The user reported that the dashboard worked after the navigation refactor and again after the audit fixes. Focused dashboard and pageviews checks passed (10 tests). The mode and individual features covered by the latest browser check were not specified, so explicit demo and live checks of the original three pages, shared filters, revision links, pageviews, and refreshing pipeline health remained open at that time. The Lifecycle page was added later; its verification is described in the lifecycle extension record above.
 
-Acceptance criteria: all three views are available through sidebar navigation; their existing data, labels, filters, caveats, and refresh behavior remain correct; and no producer, Kafka, Spark, Delta, or progress-file behavior changes as part of this UI refactor.
+Acceptance criteria: all four current views are available through sidebar navigation; their existing data, labels, filters, caveats, and refresh behavior remain correct; and no producer, Kafka, Spark, Delta, or progress-file behavior changes as part of this UI refactor.
 
 **Extension 2 evidence (2026-12-10).** A replay of live Bronze produced 157,658 Bronze records, 157,643 Silver events, and 153,011 Gold groups. Of the Silver events, 153,103 were edits with both lengths; 4,540 were page creations with an initial new length. The live candidate was compared with the old tables: all 157,081 old Silver rows were present, and the 562 additional rows were Kafka offsets 157,096–157,657, immediately after the saved next offset. The enriched candidate was promoted with pre-cutover backups. Spark resumed from the existing checkpoint, replayed those 562 records idempotently, processed further live batches, and the progress snapshot advanced to next offset 165,818 at batch 244. The user confirmed the revision table and size distribution, the renamed chart heading, and clickable old/new revision links after rebuilding the dashboard. This evidence is a local snapshot, not a completeness or sustained performance guarantee.
 
