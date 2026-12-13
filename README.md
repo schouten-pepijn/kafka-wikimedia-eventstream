@@ -22,6 +22,7 @@ Run Task commands from **host PowerShell** in the project root. Several tasks us
 task --list
 task kafka:up
 task topic:create:live
+task topic:create:lifecycle:live
 task dev:up
 ```
 
@@ -35,7 +36,28 @@ task producer:live:host
 task spark:live
 ```
 
-The producer task prompts for a real email address or project page. It does not save that contact in the Taskfile. Start the dashboard in live mode with `task dashboard:live`. Stop foreground processes with `Ctrl+C`; `task stack:stop` stops Compose services without deleting volumes.
+```powershell
+task spark:lifecycle:live
+```
+
+The producer sends edits and selected lifecycle actions to separate Kafka topics. The edit processor writes Bronze, Silver, and Gold; the lifecycle processor writes its own Bronze and Silver. Each foreground task displays its logs in its own terminal. The producer task prompts for a real email address or project page and does not save it in the Taskfile. Start the dashboard in live mode with `task dashboard:live`.
+
+Before starting a processor, use `docker compose top dev` to check for existing `process.py` and `lifecycle_process.py` processes. Run only one writer for each pipeline and mode. Stop a foreground writer with `Ctrl+C` in its terminal before running another writer or a lifecycle Silver backfill for that mode. A process started in the background has no terminal to interrupt; identify it before stopping it. For the background lifecycle process previously started with its log redirected to `/tmp/lifecycle-process-live.log`, inspect its log with `docker compose exec dev sh -c 'tail -f /tmp/lifecycle-process-live.log'` and stop log viewing with `Ctrl+C`.
+
+Inspect lifecycle progress with `task progress:lifecycle:live` or `task progress:lifecycle:demo`. These commands require the relevant processor to have written its first progress file. `task stack:stop` stops Compose services without deleting volumes.
+
+To try the lifecycle demo, first ensure no demo lifecycle writer is running, then run:
+
+```powershell
+task kafka:up
+task dev:up
+task topic:create:lifecycle:demo
+task seed:lifecycle:demo
+task spark:lifecycle:demo:once
+task progress:lifecycle:demo
+```
+
+The seed task publishes a fixture each time it runs. The one-time processor uses the demo lifecycle checkpoint and exits after processing available records.
 
 ## Explore the dashboard
 
