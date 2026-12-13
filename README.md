@@ -71,6 +71,11 @@ The **Lifecycle** page displays captured actions alongside edit activity for an 
 
 For a demo, run `task seed:demo:first` and then `task spark:demo:once`. Other useful shortcuts include `task seed:demo:second`, `task spark:demo:once`, `task spark:demo:replay:recovery-check`, `task topic:offsets:live`, `task progress:live`, and `task test`.
 
+The edit and lifecycle processors share Spark setup and Kafka input in
+[`spark_runtime.py`](spark_runtime.py). The
+[Spark and Delta walkthrough](SPARK_DELTA_WALKTHROUGH.md#code-map) maps the edit
+workflow to its transformation and progress modules.
+
 ## Run the tests
 
 `task test` invokes pytest for the configured test suite using the producer dependency group and the environment's installed packages. Spark tests can skip when Spark or Java is unavailable. The Spark transformation and replay tests use local Spark and temporary Delta tables; run them from a terminal in the Dev Container, which has Java, Spark, Delta, and pytest installed:

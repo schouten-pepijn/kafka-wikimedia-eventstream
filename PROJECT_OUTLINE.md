@@ -172,9 +172,14 @@ Local event data, cursor files, checkpoints, Delta tables, and local implementat
 | Path | Purpose and status |
 | --- | --- |
 | `config.py` | Mode, topic, connection, filter, data-root, and JSON helper configuration |
-| `producer.py` | Live Wikimedia SSE producer and Kafka publisher |
+| `producer.py` | Live Wikimedia SSE connection, filtering, retries, and cursor |
+| `kafka_delivery.py` | Kafka producer configuration and acknowledged delivery shared with demo seeds |
 | `seed.py` | Deterministic demo fixture publisher, including a `crash` fixture option |
-| `process.py` | Kafka-to-Bronze/Silver/Gold Spark Structured Streaming job; supports continuous mode and `--once` |
+| `process.py` | Edit microbatch orchestration, Delta writes, and replay CLI |
+| `lifecycle_process.py` | Lifecycle microbatch orchestration and Silver backfill CLI |
+| `spark_runtime.py` | Spark session configuration and Kafka source shared by both processors |
+| `edit_transforms.py` | Edit normalization and deduplication, page activity summaries, and Gold aggregation |
+| `batch_progress.py` | Edit batch timing, Kafka offset sampling, and atomic progress snapshots |
 | `tests/test_producer.py` | pytest checks for retry rules, SSE event handling, and cursor recovery behavior |
 | `tests/test_process.py` | Local Spark tests for normalization, Gold aggregation, and repeatable Bronze replay |
 | `pyproject.toml`, `uv.lock` | Python constraints, dependency groups, and locked dependencies |
@@ -349,6 +354,9 @@ dashboard_pages/
   page_explorer.py            # Recent revisions, revision links, edit sizes, pageviews
   pipeline_health.py          # Current health metrics and batch history
   lifecycle_view.py           # Lifecycle events and capture health
+  lifecycle_filters.py        # Lifecycle row filtering and stable event choices
+  batch_history.py             # Convert saved batch history to tables
+  kafka_health.py              # Watermark estimates shared by health and Lifecycle
 ```
 
 Implementation steps:

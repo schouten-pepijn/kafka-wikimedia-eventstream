@@ -241,12 +241,12 @@ paths produce the same Silver events and Gold totals.
 | Step | Where to read |
 | --- | --- |
 | Start Spark and choose streaming, `--once`, or replay | `main()` in `process.py` |
-| Configure the Kafka source | `kafka_stream()` |
-| Parse and deduplicate raw events | `normalize()` |
-| Insert accepted event IDs | `write_silver()` |
-| Recount affected UTC-minute groups | `aggregate_gold()` |
-| Merge absolute group totals | `write_gold()` |
-| Process and persist one microbatch | `write_bronze_batch()` |
-| Rebuild isolated tables from Bronze | `replay_bronze()` |
+| Configure Spark and the Kafka source for either stream | [`spark_runtime.py`](spark_runtime.py) |
+| Parse and deduplicate raw events | `normalize()` in [`edit_transforms.py`](edit_transforms.py) |
+| Recount affected UTC-minute groups | `aggregate_gold()` in `edit_transforms.py` |
+| Insert accepted event IDs and merge group totals | `write_silver()` and `write_gold()` in `process.py` |
+| Process and persist one microbatch | `write_bronze_batch()` in `process.py` |
+| Record offsets and batch metrics | `write_progress_snapshot()` in [`batch_progress.py`](batch_progress.py) |
+| Rebuild isolated tables from Bronze | `replay_bronze()` in `process.py` |
 | Understand topic, data paths, and mode | `config.py` |
 
