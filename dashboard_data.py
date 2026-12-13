@@ -147,13 +147,14 @@ def read_silver() -> pd.DataFrame:
     if not (silver_path / "_delta_log").is_dir():
         return pd.DataFrame(columns=pd.Index(sorted(SILVER_COLUMNS)))
 
-    silver = DeltaTable(str(silver_path)).to_pandas()
-    missing_columns = SILVER_COLUMNS - set(silver.columns)
+    table = DeltaTable(str(silver_path))
+    # Check the schema first so older tables get the same clear error message.
+    missing_columns = SILVER_COLUMNS - {field.name for field in table.schema().fields}
     if missing_columns:
         raise ValueError(f"Silver table is missing columns: {sorted(missing_columns)}")
 
-    # Keep only the event details the dashboard will display or sort by.
-    silver = silver.loc[:, sorted(SILVER_COLUMNS)].copy()
+    # Read only event details the dashboard will display or sort by.
+    silver = table.to_pandas(columns=sorted(SILVER_COLUMNS))
     # Keep nullable integer fields as integers instead of displaying them as
     # floating-point values such as ``1390677466.0`` in the revision table.
     for column in (

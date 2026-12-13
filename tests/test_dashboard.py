@@ -5,6 +5,7 @@ import pytest
 from confluent_kafka import KafkaException
 from types import SimpleNamespace
 from unittest.mock import Mock
+from deltalake import write_deltalake
 
 import dashboard_data
 from dashboard_pages.activity import ActivitySelection, filter_gold
@@ -49,6 +50,49 @@ def test_missing_dashboard_data_is_reported_as_empty(monkeypatch):
         assert dashboard_data.read_progress() is None
     finally:
         dashboard_data.read_gold.clear()
+        dashboard_data.read_silver.clear()
+
+
+def test_read_silver_selects_dashboard_columns_and_checks_schema(tmp_path, monkeypatch):
+    """Extra stored fields are omitted and missing required fields stay visible."""
+    monkeypatch.setattr(dashboard_data, "ROOT", tmp_path)
+    silver_path = tmp_path / "silver"
+    row = {
+        "event_id": "event-1",
+        "event_time": "2026-12-11T12:00:00Z",
+        "wiki": "enwiki",
+        "title": "Example",
+        "namespace": 0,
+        "change_type": "edit",
+        "is_bot": False,
+        "length_old": 10,
+        "length_new": 12,
+        "revision_old": 1,
+        "revision_new": 2,
+        "is_minor": False,
+        "size_delta_bytes": 2,
+        "partition": 0,
+        "offset": 1,
+        "topic": "extra",
+    }
+    write_deltalake(str(silver_path), pd.DataFrame([row]))
+    dashboard_data.read_silver.clear()
+    try:
+        result = dashboard_data.read_silver()
+        assert set(result.columns) == dashboard_data.SILVER_COLUMNS
+        assert result.iloc[0]["event_id"] == "event-1"
+        assert result.iloc[0]["event_time"] == pd.Timestamp("2026-12-11T12:00:00Z")
+
+        write_deltalake(
+            str(silver_path),
+            pd.DataFrame({"event_id": ["event-2"]}),
+            mode="overwrite",
+            schema_mode="overwrite",
+        )
+        dashboard_data.read_silver.clear()
+        with pytest.raises(ValueError, match="Silver table is missing columns"):
+            dashboard_data.read_silver()
+    finally:
         dashboard_data.read_silver.clear()
 
 
