@@ -217,6 +217,48 @@ def test_aggregate_gold_recounts_the_full_affected_minute(
     assert rows[0]["bot_changes"] == 1
 
 
+def test_batch_recovers_after_bronze_commit(spark, process_module, tmp_path, monkeypatch):
+    """Retry a failed batch and compare the resulting Gold with Bronze replay."""
+    monkeypatch.setattr(process_module, "ROOT", tmp_path)
+    monkeypatch.setattr(process_module, "TOPIC", "wikipedia.recentchange.demo")
+    monkeypatch.setattr(process_module, "sample_kafka_offsets", lambda _: {})
+    monkeypatch.delenv("BRONZE_TXN_APP_ID", raising=False)
+    event = {
+        "meta": {"id": "recovery-event", "dt": "2026-12-09T13:00:00Z"},
+        "wiki": "enwiki",
+        "namespace": 0,
+        "title": "Recovery example",
+        "type": "edit",
+        "bot": False,
+    }
+    batch = spark.createDataFrame([{
+        "raw_json": json.dumps(event),
+        "received_at": datetime(2026, 12, 9, 13, 0, 1),
+        "topic": "wikipedia.recentchange.demo",
+        "partition": 0,
+        "offset": 10,
+    }])
+
+    monkeypatch.setenv("FAIL_AFTER_BRONZE", "1")
+    with pytest.raises(RuntimeError, match="Injected failure after Bronze"):
+        process_module.write_bronze_batch(batch, 0)
+    assert not (tmp_path / "progress.json").exists()
+
+    monkeypatch.delenv("FAIL_AFTER_BRONZE")
+    process_module.write_bronze_batch(batch, 0)
+    assert spark.read.format("delta").load(str(tmp_path / "bronze")).count() == 1
+    assert spark.read.format("delta").load(str(tmp_path / "silver")).count() == 1
+    gold = spark.read.format("delta").load(str(tmp_path / "gold"))
+    assert gold.first()["changes"] == 1
+    progress = json.loads((tmp_path / "progress.json").read_text(encoding="utf-8"))
+    assert progress["next_offsets"]["wikipedia.recentchange.demo"]["0"] == 11
+
+    process_module.replay_bronze(spark, "recovery-test")
+    replay_gold = spark.read.format("delta").load(str(tmp_path / "replay" / "recovery-test" / "gold"))
+    assert gold.exceptAll(replay_gold).count() == 0
+    assert replay_gold.exceptAll(gold).count() == 0
+
+
 def test_replay_rebuilds_silver_and_gold_repeatably(
     spark,
     process_module,

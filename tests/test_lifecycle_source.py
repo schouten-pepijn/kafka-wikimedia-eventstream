@@ -1,7 +1,7 @@
 """Check which lifecycle sources the dashboard offers in each mode."""
 
 import pandas as pd
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from streamlit.testing.v1 import AppTest
 
 from dashboard_pages import lifecycle_view
@@ -108,3 +108,47 @@ def test_kafka_unavailable_does_not_display_zero_backlog(monkeypatch) -> None:
     assert any(item.label == "Approx. Kafka backlog" and item.value == "Unavailable" for item in app.metric)
     assert any(item.label == "Offsets passed retention" and item.value == "Unavailable" for item in app.metric)
     assert any("does not prove that the processor stopped" in item.value for item in app.warning)
+
+
+def test_lifecycle_filters_and_selection_survive_new_events(monkeypatch) -> None:
+    """Search move targets and keep the selected log action when newer rows arrive."""
+    monkeypatch.setattr(lifecycle_view, "MODE", "live")
+    monkeypatch.setattr(lifecycle_view, "read_gold", lambda: pd.DataFrame(columns=pd.Index(["minute_utc", "wiki", "namespace", "title", "changes"])))
+    monkeypatch.setattr(lifecycle_view, "read_lifecycle_progress", lambda: None)
+    rows = [
+        {"wiki": "enwiki", "namespace": 0, "title": "Old title", "target_title": "New title", "log_id": 1, "event_time": pd.Timestamp("2026-12-11T10:00:00Z"), "log_action": "move"},
+        {"wiki": "enwiki", "namespace": 0, "title": "Protected page", "target_title": None, "log_id": 2, "event_time": pd.Timestamp("2026-12-11T11:00:00Z"), "log_action": "protect"},
+    ]
+    monkeypatch.setattr(lifecycle_view, "read_lifecycle_silver", lambda: pd.DataFrame(rows))
+    app = AppTest.from_string(
+        "from dashboard_pages.lifecycle_view import render_lifecycle_page\n"
+        "render_lifecycle_page()"
+    ).run()
+    assert not app.exception
+    event_picker = next(item for item in app.selectbox if item.label == "Lifecycle event")
+    event_picker.set_value(("Kafka Silver", "enwiki", "1")).run()
+    assert any(item.value == "Old title" for item in app.subheader)
+
+    rows.append({"wiki": "enwiki", "namespace": 0, "title": "Newest", "target_title": None, "log_id": 3, "event_time": pd.Timestamp("2026-12-11T12:00:00Z"), "log_action": "delete"})
+    app.run()
+    assert not app.exception
+    assert any(item.value == "Old title" for item in app.subheader)
+
+    app.text_input[0].set_value("NEW TITLE").run()
+    assert not app.exception
+    assert any(item.value == "Old title" for item in app.subheader)
+    assert any("Matching lifecycle events: 1" in item.value for item in app.caption)
+
+    app.text_input[0].set_value("no match").run()
+    assert any("No lifecycle events match" in item.value for item in app.info)
+
+    app.text_input[0].set_value("").run()
+    app.multiselect[0].set_value(["protect"]).run()
+    assert not app.exception
+    assert any(item.value == "Protected page" for item in app.subheader)
+    assert any("Matching lifecycle events: 1" in item.value for item in app.caption)
+
+    next(item for item in app.selectbox if item.label == "Event dates (UTC)").set_value("Custom range").run()
+    app.date_input[0].set_value((date(2026, 12, 10), date(2026, 12, 10))).run()
+    assert not app.exception
+    assert any("No lifecycle events match" in item.value for item in app.info)
