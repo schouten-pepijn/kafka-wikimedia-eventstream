@@ -1,6 +1,8 @@
 """Check dashboard filtering and saved pipeline history handling."""
 
 import pandas as pd
+import pytest
+from confluent_kafka import KafkaException
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -103,3 +105,39 @@ def test_kafka_offset_counts_strict_rejects_missing_partition_and_topic(monkeypa
         require_saved_offsets=True,
     ) is None
     factory.assert_not_called()
+
+
+@pytest.mark.parametrize("metadata", [None, "error", "no_partitions"])
+def test_lifecycle_offsets_unavailable_for_incomplete_metadata(monkeypatch, metadata):
+    topic = "wikipedia.lifecycle.demo"
+    consumer = Mock()
+    topic_metadata = {
+        None: None,
+        "error": SimpleNamespace(error="unavailable", partitions={0: None}),
+        "no_partitions": SimpleNamespace(error=None, partitions={}),
+    }[metadata]
+    consumer.list_topics.return_value = SimpleNamespace(topics={topic: topic_metadata})
+    monkeypatch.setattr(pipeline_health, "Consumer", lambda *_: consumer)
+
+    result = pipeline_health.kafka_offset_counts(
+        {"topic": topic, "next_offsets": {topic: {"0": 1}}},
+        topic,
+        require_saved_offsets=True,
+    )
+
+    assert result is None
+    consumer.close.assert_called_once()
+
+
+def test_lifecycle_offsets_unavailable_when_kafka_fails(monkeypatch):
+    topic = "wikipedia.lifecycle.demo"
+    consumer = Mock()
+    consumer.list_topics.side_effect = KafkaException("broker unavailable")
+    monkeypatch.setattr(pipeline_health, "Consumer", lambda *_: consumer)
+
+    assert pipeline_health.kafka_offset_counts(
+        {"topic": topic, "next_offsets": {topic: {"0": 1}}},
+        topic,
+        require_saved_offsets=True,
+    ) is None
+    consumer.close.assert_called_once()

@@ -46,6 +46,16 @@ def test_mismatched_progress_does_not_supply_batch_or_offsets() -> None:
     assert result.newest_event.state == "unavailable"
 
 
+@pytest.mark.parametrize("value", ["broken", "2026-12-13T12:01:00Z", "2026-12-13T11:00:00"])
+def test_invalid_batch_timestamps_are_reported_as_invalid(value: str) -> None:
+    result = calculate_lifecycle_health(
+        {"topic": TOPIC, "last_batch_at": value}, None, None, topic=TOPIC, now=NOW
+    )
+    assert result.batch.state == "invalid"
+    assert result.batch.age_seconds is None
+    assert result.offset_state == "unavailable"
+
+
 @pytest.mark.parametrize("counts", [(-1, 0), (True, 0), (0, -1)])
 def test_invalid_offsets_are_not_zero(counts: tuple[int, int]) -> None:
     result = calculate_lifecycle_health({"topic": TOPIC}, None, counts, topic=TOPIC, now=NOW)

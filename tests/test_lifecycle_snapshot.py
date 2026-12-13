@@ -3,7 +3,23 @@ from datetime import UTC, datetime
 
 import dashboard_data
 import pandas as pd
+import pytest
 from deltalake import write_deltalake
+
+
+@pytest.mark.parametrize("content", ["not-json", "[]"])
+def test_invalid_lifecycle_progress_is_unavailable(tmp_path, monkeypatch, content) -> None:
+    """Malformed progress must not prevent the rest of the dashboard loading."""
+    mode_root = tmp_path / "live"
+    progress_path = mode_root / "lifecycle" / "progress.json"
+    progress_path.parent.mkdir(parents=True)
+    progress_path.write_text(content, encoding="utf-8")
+    monkeypatch.setattr(dashboard_data, "ROOT", mode_root)
+    dashboard_data.read_lifecycle_progress.clear()
+    try:
+        assert dashboard_data.read_lifecycle_progress() is None
+    finally:
+        dashboard_data.read_lifecycle_progress.clear()
 
 
 def test_read_lifecycle_snapshot_loads_newest_sample(tmp_path, monkeypatch) -> None:

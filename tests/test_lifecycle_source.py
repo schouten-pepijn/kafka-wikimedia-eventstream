@@ -87,3 +87,24 @@ def test_kafka_health_reports_old_batch_and_retention(monkeypatch) -> None:
     assert any(item.label == "Offsets passed retention" and item.value == "2" for item in app.metric)
     assert any("quiet stream" in item.value for item in app.warning)
     assert any("behind Kafka retention" in item.value for item in app.warning)
+
+
+def test_kafka_unavailable_does_not_display_zero_backlog(monkeypatch) -> None:
+    """Keep Kafka metrics unavailable when offset metadata cannot be read."""
+    monkeypatch.setattr(lifecycle_view, "MODE", "live")
+    monkeypatch.setattr(lifecycle_view, "read_gold", pd.DataFrame)
+    monkeypatch.setattr(lifecycle_view, "read_lifecycle_silver", pd.DataFrame)
+    monkeypatch.setattr(lifecycle_view, "read_lifecycle_progress", lambda: {
+        "topic": lifecycle_view.LIFECYCLE_TOPIC,
+        "last_batch_at": "2026-01-01T00:00:00Z",
+    })
+    monkeypatch.setattr(lifecycle_view, "kafka_offset_counts", lambda *args, **kwargs: None)
+    app = AppTest.from_string(
+        "from dashboard_pages.lifecycle_view import render_lifecycle_page\n"
+        "render_lifecycle_page()"
+    ).run()
+
+    assert not app.exception
+    assert any(item.label == "Approx. Kafka backlog" and item.value == "Unavailable" for item in app.metric)
+    assert any(item.label == "Offsets passed retention" and item.value == "Unavailable" for item in app.metric)
+    assert any("does not prove that the processor stopped" in item.value for item in app.warning)
