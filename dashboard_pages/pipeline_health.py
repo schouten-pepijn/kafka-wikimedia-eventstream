@@ -399,11 +399,17 @@ def age_label(timestamp: object) -> str:
 
 def kafka_offset_counts(
     progress: dict[str, object],
+    topic: str = TOPIC,
+    *,
+    require_saved_offsets: bool = False,
 ) -> tuple[int, int] | None:
     """Estimate retained backlog from Kafka watermarks and Spark's next offsets.
 
     Args:
         progress: Snapshot written after Spark completed its last microbatch.
+        topic: Kafka topic whose offsets should be examined.
+        require_saved_offsets: Require an explicitly saved offset for each
+            discovered partition and reject a mismatched snapshot topic.
 
     Returns:
         ``(backlog, passed_retention)`` or ``None`` when the snapshot or Kafka
@@ -412,11 +418,14 @@ def kafka_offset_counts(
         This is not Kafka consumer-group lag because this dashboard does not
         join or maintain a consumer group.
     """
+    if require_saved_offsets and progress.get("topic") != topic:
+        return None
+
     all_offsets = progress.get("next_offsets")
     if not isinstance(all_offsets, dict):
         return None
 
-    topic_offsets = all_offsets.get(TOPIC)
+    topic_offsets = all_offsets.get(topic)
     if not isinstance(topic_offsets, dict):
         return None
 
@@ -435,8 +444,10 @@ def kafka_offset_counts(
             return None
 
         try:
-            topic_metadata = consumer.list_topics(TOPIC, timeout=5).topics.get(TOPIC)
+            topic_metadata = consumer.list_topics(topic, timeout=5).topics.get(topic)
             if topic_metadata is None or topic_metadata.error is not None:
+                return None
+            if require_saved_offsets and not topic_metadata.partitions:
                 return None
 
             backlog = 0
@@ -444,7 +455,7 @@ def kafka_offset_counts(
 
             for partition_id in topic_metadata.partitions:
                 low, high = consumer.get_watermark_offsets(
-                    TopicPartition(TOPIC, partition_id),
+                    TopicPartition(topic, partition_id),
                     timeout=5,
                 )
                 if low < 0 or high < 0:
@@ -452,12 +463,16 @@ def kafka_offset_counts(
 
                 # If Spark has not recorded this partition yet, treat its oldest
                 # currently retained offset as the next one to process.
+                if require_saved_offsets and str(partition_id) not in topic_offsets:
+                    return None
                 next_offset = topic_offsets.get(str(partition_id), low)
                 if (
                     isinstance(next_offset, bool)
                     or not isinstance(next_offset, int)
                     or next_offset < 0
                 ):
+                    return None
+                if require_saved_offsets and (high < low or next_offset > high):
                     return None
 
                 # The low watermark is the first retained offset; anything
@@ -472,7 +487,7 @@ def kafka_offset_counts(
             consumer.close()
 
     except KafkaException:
-        LOGGER.exception("Could not query Kafka offsets for topic %s", TOPIC)
+        LOGGER.exception("Could not query Kafka offsets for topic %s", topic)
         return None
 
 
