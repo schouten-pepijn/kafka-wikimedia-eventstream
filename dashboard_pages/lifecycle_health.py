@@ -12,7 +12,11 @@ DEFAULT_STALE_AFTER = timedelta(minutes=15)
 
 @dataclass(frozen=True)
 class TimeSignal:
-    """A UTC timestamp, its age, and whether it exceeds the local threshold."""
+    """Describe one timestamp for the dashboard.
+
+    ``unavailable`` means no value was supplied; ``invalid`` means a supplied
+    value could not be trusted. Only an available value has an age and stale flag.
+    """
 
     state: SignalState
     timestamp: datetime | None = None
@@ -22,7 +26,11 @@ class TimeSignal:
 
 @dataclass(frozen=True)
 class LifecycleHealth:
-    """Snapshot of independent freshness and retained-offset indicators."""
+    """Group the batch, event, and Kafka offset signals for one dashboard refresh.
+
+    Each signal is independent: for example, Kafka may be unavailable while a
+    previously saved batch timestamp is still available.
+    """
 
     batch: TimeSignal
     newest_event: TimeSignal
@@ -37,6 +45,7 @@ def _time_signal(value: object, now: datetime, stale_after: timedelta) -> TimeSi
     if value is None:
         return TimeSignal("unavailable")
     try:
+        # Progress JSON contains strings; the Silver reader supplies datetimes.
         if isinstance(value, str):
             timestamp = datetime.fromisoformat(value)
         elif isinstance(value, datetime):
@@ -45,8 +54,10 @@ def _time_signal(value: object, now: datetime, stale_after: timedelta) -> TimeSi
             return TimeSignal("invalid")
         if timestamp.tzinfo is None or timestamp.utcoffset() is None:
             return TimeSignal("invalid")
+        # Compare times in UTC so local machine time zones cannot change the age.
         timestamp = timestamp.astimezone(UTC)
         age_seconds = (now - timestamp).total_seconds()
+        # A future time, or pandas' missing timestamp, has no trustworthy age.
         if age_seconds < 0 or age_seconds != age_seconds:
             return TimeSignal("invalid")
     except (ValueError, OverflowError, TypeError):
@@ -63,11 +74,15 @@ def calculate_lifecycle_health(
     now: datetime,
     stale_after: timedelta = DEFAULT_STALE_AFTER,
 ) -> LifecycleHealth:
-    """Calculate indicators from saved progress and optional Kafka offsets.
+    """Calculate lifecycle indicators from a snapshot without performing I/O.
 
-    ``now`` must be timezone aware. An old nonempty batch or source event is
-    only a freshness signal: neither establishes failure nor complete capture.
-    Offset counts are accepted only for a progress snapshot matching ``topic``.
+    ``progress`` comes from the lifecycle processor, ``newest_event_time`` from
+    Silver, and ``offset_counts`` is the optional ``(backlog, passed retention)``
+    estimate. The caller supplies an aware ``now`` so tests can use a fixed clock.
+    Only ages strictly greater than ``stale_after`` are marked stale.
+
+    Old timestamps alone do not prove failure or complete capture. Offset counts
+    are accepted only for a progress snapshot matching ``topic``.
     """
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone aware")
@@ -75,6 +90,7 @@ def calculate_lifecycle_health(
         raise ValueError("stale_after must not be negative")
     now = now.astimezone(UTC)
 
+    # Never present progress from another mode or topic as lifecycle progress.
     batch_id = None
     if progress is None:
         batch = TimeSignal("unavailable")
@@ -86,6 +102,7 @@ def calculate_lifecycle_health(
         if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
             batch_id = value
 
+    # Unknown offsets stay unavailable, rather than looking like zero backlog.
     offset_state: SignalState = "unavailable"
     backlog = passed_retention = None
     if progress is not None and progress.get("topic") != topic:

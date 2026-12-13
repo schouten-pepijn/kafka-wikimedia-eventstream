@@ -36,13 +36,21 @@ def render_lifecycle_health(
     events: pd.DataFrame,
     progress: dict[str, object] | None,
 ) -> None:
-    """Display independent lifecycle freshness and Kafka offset indicators."""
+    """Display lifecycle freshness and Kafka offsets for the current mode.
+
+    ``events`` is the current Silver snapshot; ``progress`` is saved by Spark
+    after a successful nonempty batch. Missing data remains visible as such.
+    """
+    # Silver event time tells us when Wikimedia emitted the newest captured
+    # action. It is separate from the time Spark last completed a batch.
     newest = None if events.empty else events["event_time"].max()
+    # Use strict offsets: an unknown partition cannot safely count as zero lag.
     offsets = (
         kafka_offset_counts(progress, LIFECYCLE_TOPIC, require_saved_offsets=True)
         if progress is not None
         else None
     )
+    # Supply the current clock here so the calculation can be tested separately.
     health = calculate_lifecycle_health(
         progress, newest, offsets, topic=LIFECYCLE_TOPIC, now=datetime.now(UTC)
     )
@@ -62,6 +70,7 @@ def render_lifecycle_health(
     for label, signal in (("Last nonempty batch", health.batch), ("Newest lifecycle event", health.newest_event)):
         if signal.timestamp is not None:
             st.caption(f"{label}: {signal.timestamp:%Y-%m-%d %H:%M:%S UTC}.")
+    # A quiet stream can look old even when no component has failed.
     if health.batch.stale or health.newest_event.stale:
         st.warning(
             "A timestamp is over 15 minutes old. A quiet stream or processing "
@@ -117,6 +126,8 @@ def render_lifecycle_page() -> None:
         st.error("Could not load lifecycle data. Check the application logs.")
         return
 
+    # Show health even before the first Silver event; otherwise users would not
+    # see missing progress or Kafka backlog while waiting for the first batch.
     if source == "Kafka Silver":
         render_lifecycle_health(events, progress)
 

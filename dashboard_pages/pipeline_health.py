@@ -461,8 +461,9 @@ def kafka_offset_counts(
                 if low < 0 or high < 0:
                     return None
 
-                # If Spark has not recorded this partition yet, treat its oldest
-                # currently retained offset as the next one to process.
+                # Strict lifecycle checks cannot estimate a missing partition.
+                # The existing edit dashboard instead starts at Kafka's low
+                # watermark when a saved offset is missing.
                 if require_saved_offsets and str(partition_id) not in topic_offsets:
                     return None
                 next_offset = topic_offsets.get(str(partition_id), low)
@@ -475,11 +476,12 @@ def kafka_offset_counts(
                 if require_saved_offsets and (high < low or next_offset > high):
                     return None
 
-                # The low watermark is the first retained offset; anything
-                # below it is gone and cannot be consumed from Kafka anymore.
+                # Low is the first retained offset. If Spark's next offset is
+                # lower, the difference counts offsets no longer in Kafka.
                 passed_retention += max(0, low - next_offset)
 
-                # High is exclusive, so high - next counts the unread range.
+                # High is the next offset Kafka would write, not a record's
+                # offset. Count the retained range Spark has not yet reached.
                 backlog += max(0, high - max(low, next_offset))
 
             return backlog, passed_retention

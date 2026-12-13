@@ -53,6 +53,7 @@ def test_missing_dashboard_data_is_reported_as_empty(monkeypatch):
 
 
 def test_kafka_offset_counts_supports_lifecycle_and_retention(monkeypatch):
+    """Sum retained backlog and expired offsets across lifecycle partitions."""
     topic = "wikipedia.lifecycle.demo"
     consumer = Mock()
     consumer.list_topics.return_value = SimpleNamespace(
@@ -70,6 +71,7 @@ def test_kafka_offset_counts_supports_lifecycle_and_retention(monkeypatch):
 
 
 def test_kafka_offset_counts_preserves_edit_missing_partition_behavior(monkeypatch):
+    """The existing edit dashboard assumes a missing offset starts at low."""
     topic = pipeline_health.TOPIC
     consumer = Mock()
     consumer.list_topics.return_value = SimpleNamespace(
@@ -83,6 +85,7 @@ def test_kafka_offset_counts_preserves_edit_missing_partition_behavior(monkeypat
 
 
 def test_kafka_offset_counts_strict_rejects_missing_partition_and_topic(monkeypatch):
+    """Lifecycle estimates are unavailable for missing offsets or the wrong topic."""
     topic = "wikipedia.lifecycle.demo"
     consumer = Mock()
     consumer.list_topics.return_value = SimpleNamespace(
@@ -109,6 +112,7 @@ def test_kafka_offset_counts_strict_rejects_missing_partition_and_topic(monkeypa
 
 @pytest.mark.parametrize("metadata", [None, "error", "no_partitions"])
 def test_lifecycle_offsets_unavailable_for_incomplete_metadata(monkeypatch, metadata):
+    """Do not turn missing topic metadata into an apparent zero backlog."""
     topic = "wikipedia.lifecycle.demo"
     consumer = Mock()
     topic_metadata = {
@@ -130,6 +134,7 @@ def test_lifecycle_offsets_unavailable_for_incomplete_metadata(monkeypatch, meta
 
 
 def test_lifecycle_offsets_unavailable_when_kafka_fails(monkeypatch):
+    """Close the temporary client and return unavailable when Kafka fails."""
     topic = "wikipedia.lifecycle.demo"
     consumer = Mock()
     consumer.list_topics.side_effect = KafkaException("broker unavailable")
