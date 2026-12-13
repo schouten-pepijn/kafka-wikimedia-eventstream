@@ -18,6 +18,8 @@ The repository includes a `Taskfile.yml` with shortcuts for setup, tests, Kafka,
 
 Run Task commands from **host PowerShell** in the project root. Several tasks use `docker compose` to run Spark or demo commands inside the `dev` service; the Dev Container has no Docker CLI. The live producer task also runs on the host and prompts for your Wikimedia contact to construct `WIKI_USER_AGENT` for that run.
 
+Spark tasks explicitly use `/opt/venv/bin/python`, the interpreter with Spark and Delta installed in the Dev Container. When launching commands through a login shell such as `sh -lc`, use that full path too: the container's `/etc/profile` resets `PATH` and may otherwise select the system Python. Direct Compose commands and a normal interactive Bash shell inherit the image's virtual environment path.
+
 ```powershell
 task --list
 task kafka:up
