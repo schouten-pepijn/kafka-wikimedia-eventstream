@@ -77,6 +77,16 @@ tasks:
     cmds:
       - docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic wikipedia.recentchange.live --partitions 1 --replication-factor 1 --config retention.ms=259200000 --config retention.bytes=536870912 --config segment.bytes=16777216 --config segment.ms=3600000
 
+  topic:create:lifecycle:demo:
+    desc: Create the demo lifecycle topic if it does not exist
+    cmds:
+      - docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic wikipedia.lifecycle.demo --partitions 1 --replication-factor 1 --config retention.ms=259200000 --config retention.bytes=536870912 --config segment.bytes=16777216 --config segment.ms=3600000
+
+  topic:create:lifecycle:live:
+    desc: Create the live lifecycle topic if it does not exist
+    cmds:
+      - docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic wikipedia.lifecycle.live --partitions 1 --replication-factor 1 --config retention.ms=259200000 --config retention.bytes=536870912 --config segment.bytes=16777216 --config segment.ms=3600000
+
   topic:describe:demo:
     desc: Show demo topic partitions and retention configuration
     cmds:
@@ -111,6 +121,16 @@ tasks:
     desc: Print the latest live Spark progress snapshot
     cmds:
       - python -m json.tool data/live/progress.json
+
+  progress:lifecycle:demo:
+    desc: Print the latest demo lifecycle Spark progress snapshot
+    cmds:
+      - python -m json.tool data/demo/lifecycle/progress.json
+
+  progress:lifecycle:live:
+    desc: Print the latest live lifecycle Spark progress snapshot
+    cmds:
+      - python -m json.tool data/live/lifecycle/progress.json
 
   producer:live:host:
     desc: (Host) Prompt for contact details and run the live producer
@@ -152,6 +172,11 @@ tasks:
     cmds:
       - docker compose exec -e LAB_MODE=demo dev python seed.py crash
 
+  seed:lifecycle:demo:
+    desc: Publish a lifecycle demo fixture
+    cmds:
+      - docker compose exec -e LAB_MODE=demo dev python seed_lifecycle.py
+
   spark:demo:once:
     desc: Process available demo messages in the Dev Container and exit
     env:
@@ -184,6 +209,16 @@ tasks:
       LAB_MODE: demo
     cmds:
       - docker compose exec -e LAB_MODE=demo dev python process.py --replay recovery_check
+
+  spark:lifecycle:live:
+    desc: Run continuous live lifecycle processing in the Dev Container
+    cmds:
+      - docker compose exec -e LAB_MODE=live dev python lifecycle_process.py
+
+  spark:lifecycle:demo:once:
+    desc: Process available demo lifecycle records and exit
+    cmds:
+      - docker compose exec -e LAB_MODE=demo dev python lifecycle_process.py --once
 
   spark:live:
     desc: Run continuous live Spark processing in the Dev Container
