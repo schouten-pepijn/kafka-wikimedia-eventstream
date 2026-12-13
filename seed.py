@@ -6,7 +6,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 
 from config import MODE, ROOT, TOPIC, atomic_json, read_json
-from producer import kafka_producer, publish
+from kafka_delivery import kafka_producer, publish
 
 LOGGER = logging.getLogger(__name__)
 

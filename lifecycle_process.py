@@ -17,7 +17,7 @@ from config import (
     atomic_json,
     read_json,
 )
-from process import kafka_stream, spark_session
+from spark_runtime import kafka_stream, spark_session
 
 LOGGER = logging.getLogger(__name__)
 

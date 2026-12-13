@@ -1,4 +1,4 @@
-"""Route Streamlit navigation to the lab's three dashboard pages."""
+"""Route Streamlit navigation to the lab's four dashboard pages."""
 
 from collections.abc import Callable
 from typing import cast

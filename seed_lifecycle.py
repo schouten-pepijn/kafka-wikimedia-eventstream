@@ -5,7 +5,7 @@ import json
 import logging
 
 from config import LIFECYCLE_TOPIC, MODE
-from producer import kafka_producer, publish
+from kafka_delivery import kafka_producer, publish
 
 LOGGER = logging.getLogger(__name__)
 

@@ -13,9 +13,10 @@ from dashboard_data import (
     read_lifecycle_silver,
     read_lifecycle_snapshot,
 )
-from dashboard_pages.lifecycle_timeline import select_page_timeline
+from dashboard_pages.kafka_health import kafka_offset_counts
+from dashboard_pages.lifecycle_filters import filter_lifecycle_events, lifecycle_event_options
 from dashboard_pages.lifecycle_health import TimeSignal, calculate_lifecycle_health
-from dashboard_pages.pipeline_health import kafka_offset_counts
+from dashboard_pages.lifecycle_timeline import select_page_timeline
 
 LOGGER = logging.getLogger(__name__)
 
@@ -167,41 +168,31 @@ def render_lifecycle_page() -> None:
     date_filter = st.selectbox("Event dates (UTC)", ["All available dates", "Custom range"])
     search = st.text_input("Search title or move destination").strip()
 
-    if selected_actions:
-        wiki_events = wiki_events.loc[wiki_events["action"].isin(selected_actions)]
+    dates = None
     if date_filter == "Custom range":
-        dates = st.date_input(
+        selected_dates = st.date_input(
             "Date range (UTC)",
             value=(article_events["event_time"].min().date(), article_events["event_time"].max().date()),
             key=f"lifecycle_dates_{source}_{selected_wiki}",
         )
-        if not isinstance(dates, tuple) or len(dates) != 2:
+        if not isinstance(selected_dates, tuple) or len(selected_dates) != 2:
             st.info("Choose a start and end date.")
             return
-        event_dates = wiki_events["event_time"].dt.date
-        wiki_events = wiki_events.loc[(event_dates >= dates[0]) & (event_dates <= dates[1])]
-    if search:
-        title_match = wiki_events["title"].fillna("").astype(str).str.contains(search, case=False, regex=False)
-        target_match = wiki_events["target_title"].fillna("").astype(str).str.contains(search, case=False, regex=False)
-        wiki_events = wiki_events.loc[title_match | target_match]
+        dates = selected_dates
+
+    wiki_events = filter_lifecycle_events(
+        wiki_events,
+        actions=selected_actions,
+        dates=dates,
+        search=search,
+    )
 
     st.caption(f"Matching lifecycle events: {len(wiki_events):,}")
     if wiki_events.empty:
         st.info("No lifecycle events match these filters.")
         return
 
-    # The log ID is stable across refreshes and is unique within each wiki.
-    # Older saved samples may lack it, so use the event's visible fields as a fallback.
-    labels = {}
-    event_rows = {}
-    for _, event in wiki_events.iterrows():
-        log_id = event.get("log_id")
-        if pd.notna(log_id):
-            event_key = (source, str(event["wiki"]), str(log_id))
-        else:
-            event_key = (source, str(event["wiki"]), str(event["event_time"]), str(event["title"]), str(event["action"]), str(event.get("target_title")))
-        event_rows[event_key] = event
-        labels[event_key] = f"{event['event_time']:%Y-%m-%d %H:%M UTC} · {event['action']} · {event['title']}"
+    event_rows, labels = lifecycle_event_options(wiki_events, source)
 
     # Keep the choice outside widget state: Streamlit can recreate a selectbox
     # when its options change as new events arrive.
