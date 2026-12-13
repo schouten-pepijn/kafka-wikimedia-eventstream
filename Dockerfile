@@ -20,7 +20,7 @@ FROM python-base AS producer
 
 RUN uv sync --frozen --no-install-project --no-default-groups --group producer
 
-COPY config.py producer.py seed.py seed_lifecycle.py ./
+COPY config.py kafka_delivery.py producer.py seed.py seed_lifecycle.py ./
 
 CMD ["python", "producer.py"]
 
@@ -33,7 +33,7 @@ RUN apt-get update \
 
 RUN uv sync --frozen --no-install-project --no-default-groups --group spark
 
-COPY config.py process.py lifecycle_process.py ./
+COPY config.py spark_runtime.py edit_transforms.py batch_progress.py process.py lifecycle_process.py ./
 
 CMD ["python", "process.py"]
 
