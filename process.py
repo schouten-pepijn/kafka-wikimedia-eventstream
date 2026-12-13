@@ -794,6 +794,30 @@ def replay_bronze(spark: SparkSession, name: str) -> None:
         events.unpersist()
 
 
+def refresh_gold_for_events(spark: SparkSession, events: DataFrame) -> tuple[int, float, float]:
+    """Recount affected Gold groups from Silver and return counts and timings.
+
+    The returned values are the number of groups, aggregation time, and write
+    time in seconds. Silver must already contain the current batch's events.
+    """
+    silver = spark.read.format("delta").load(str(ROOT / "silver"))
+
+    # Count and write the same cached totals so Spark can reuse the Silver scan.
+    phase_started_at = perf_counter()
+    totals = aggregate_gold(silver, events).persist()
+    try:
+        group_count = totals.count()
+        aggregation_seconds = perf_counter() - phase_started_at
+        write_seconds = 0.0
+        if group_count > 0:
+            phase_started_at = perf_counter()
+            write_gold(spark, totals, ROOT / "gold")
+            write_seconds = perf_counter() - phase_started_at
+        return group_count, aggregation_seconds, write_seconds
+    finally:
+        totals.unpersist()
+
+
 def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
     """Process one Spark microbatch in Bronze-to-Silver-to-Gold order.
 
@@ -862,19 +886,11 @@ def write_bronze_batch(batch: DataFrame, batch_id: int) -> None:
                 write_silver(spark, events, ROOT / "silver")
                 silver_write_seconds = perf_counter() - phase_started_at
 
-                silver = spark.read.format("delta").load(str(ROOT / "silver"))
-                # Cache Gold totals so counting and writing reuse the Silver scan.
-                phase_started_at = perf_counter()
-                totals = aggregate_gold(silver, events).persist()
-                try:
-                    gold_groups_refreshed = totals.count()
-                    gold_aggregation_seconds = perf_counter() - phase_started_at
-                    if gold_groups_refreshed > 0:
-                        phase_started_at = perf_counter()
-                        write_gold(spark, totals, ROOT / "gold")
-                        gold_write_seconds = perf_counter() - phase_started_at
-                finally:
-                    totals.unpersist()
+                (
+                    gold_groups_refreshed,
+                    gold_aggregation_seconds,
+                    gold_write_seconds,
+                ) = refresh_gold_for_events(spark, events)
 
             # Invalid-only batches still advance progress after Bronze succeeds.
             # For valid batches this runs only after Silver and Gold have succeeded.

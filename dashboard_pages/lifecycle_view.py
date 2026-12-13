@@ -160,21 +160,67 @@ def render_lifecycle_page() -> None:
 
     wikis = sorted(article_events["wiki"].dropna().unique().tolist())
     selected_wiki = st.selectbox("Wiki", wikis)
-    wiki_events = article_events.loc[article_events["wiki"] == selected_wiki]
+    wiki_events = article_events.loc[article_events["wiki"] == selected_wiki].copy()
 
-    def event_label(index: int) -> str:
-        event = wiki_events.iloc[index]
-        return (
-            f"{event['event_time']:%Y-%m-%d %H:%M UTC} · "
-            f"{event['action']} · {event['title']}"
+    actions = sorted(wiki_events["action"].dropna().astype(str).unique().tolist())
+    selected_actions = st.multiselect("Actions", actions, help="Leave empty to show all actions.")
+    date_filter = st.selectbox("Event dates (UTC)", ["All available dates", "Custom range"])
+    search = st.text_input("Search title or move destination").strip()
+
+    if selected_actions:
+        wiki_events = wiki_events.loc[wiki_events["action"].isin(selected_actions)]
+    if date_filter == "Custom range":
+        dates = st.date_input(
+            "Date range (UTC)",
+            value=(article_events["event_time"].min().date(), article_events["event_time"].max().date()),
+            key=f"lifecycle_dates_{source}_{selected_wiki}",
         )
+        if not isinstance(dates, tuple) or len(dates) != 2:
+            st.info("Choose a start and end date.")
+            return
+        event_dates = wiki_events["event_time"].dt.date
+        wiki_events = wiki_events.loc[(event_dates >= dates[0]) & (event_dates <= dates[1])]
+    if search:
+        title_match = wiki_events["title"].fillna("").astype(str).str.contains(search, case=False, regex=False)
+        target_match = wiki_events["target_title"].fillna("").astype(str).str.contains(search, case=False, regex=False)
+        wiki_events = wiki_events.loc[title_match | target_match]
 
-    selected_index = st.selectbox(
+    st.caption(f"Matching lifecycle events: {len(wiki_events):,}")
+    if wiki_events.empty:
+        st.info("No lifecycle events match these filters.")
+        return
+
+    # The log ID is stable across refreshes and is unique within each wiki.
+    # Older saved samples may lack it, so use the event's visible fields as a fallback.
+    labels = {}
+    event_rows = {}
+    for _, event in wiki_events.iterrows():
+        log_id = event.get("log_id")
+        if pd.notna(log_id):
+            event_key = (source, str(event["wiki"]), str(log_id))
+        else:
+            event_key = (source, str(event["wiki"]), str(event["event_time"]), str(event["title"]), str(event["action"]), str(event.get("target_title")))
+        event_rows[event_key] = event
+        labels[event_key] = f"{event['event_time']:%Y-%m-%d %H:%M UTC} · {event['action']} · {event['title']}"
+
+    # Keep the choice outside widget state: Streamlit can recreate a selectbox
+    # when its options change as new events arrive.
+    event_keys = list(event_rows)
+    previous_key = st.session_state.get("lifecycle_event_choice")
+    selected_index = event_keys.index(previous_key) if previous_key in event_rows else 0
+
+    def remember_event_choice() -> None:
+        st.session_state["lifecycle_event_choice"] = st.session_state["lifecycle_selected_event"]
+
+    selected_key = st.selectbox(
         "Lifecycle event",
-        options=list(range(len(wiki_events))),
-        format_func=event_label,
+        options=event_keys,
+        index=selected_index,
+        format_func=labels.__getitem__,
+        key="lifecycle_selected_event",
+        on_change=remember_event_choice,
     )
-    selected_event = wiki_events.iloc[selected_index]
+    selected_event = event_rows[selected_key]
     title = str(selected_event["title"])
     event_time = selected_event["event_time"]
 
