@@ -26,6 +26,10 @@ The main code path is:
 4. That function writes Bronze, normalizes events, updates Silver and Gold,
    saves a progress snapshot, and logs timings.
 
+After Silver is updated, `refresh_gold_for_events()` reads Silver and recounts
+the Gold groups touched by the current events. It caches the totals while
+counting and writing them, then releases the cache even if a write fails.
+
 The `--replay` path is separate: it reads Bronze Delta files and rebuilds
 isolated Silver and Gold tables without reading Kafka or using the streaming
 checkpoint.
