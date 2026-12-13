@@ -1,6 +1,7 @@
 """Check which lifecycle sources the dashboard offers in each mode."""
 
 import pandas as pd
+from datetime import UTC, datetime, timedelta
 from streamlit.testing.v1 import AppTest
 
 from dashboard_pages import lifecycle_view
@@ -29,6 +30,7 @@ def test_live_uses_kafka_without_loading_sample(monkeypatch) -> None:
     assert not app.exception
     assert not app.radio
     assert any("No Kafka lifecycle Silver rows" in item.value for item in app.info)
+    assert any(item.label == "Last nonempty batch" and item.value == "Unavailable" for item in app.metric)
 
 
 def test_demo_offers_and_labels_action_api_sample(monkeypatch) -> None:
@@ -62,3 +64,26 @@ def test_demo_offers_and_labels_action_api_sample(monkeypatch) -> None:
 
     assert not app.exception
     assert any("Action API sample window" in item.value for item in app.caption)
+    assert not any(item.label == "Approx. Kafka backlog" for item in app.metric)
+
+
+def test_kafka_health_reports_old_batch_and_retention(monkeypatch) -> None:
+    """Show uncertainty and retention warnings even when Silver is empty."""
+    monkeypatch.setattr(lifecycle_view, "MODE", "live")
+    monkeypatch.setattr(lifecycle_view, "read_gold", pd.DataFrame)
+    monkeypatch.setattr(lifecycle_view, "read_lifecycle_silver", pd.DataFrame)
+    monkeypatch.setattr(lifecycle_view, "read_lifecycle_progress", lambda: {
+        "topic": lifecycle_view.LIFECYCLE_TOPIC,
+        "last_batch_at": (datetime.now(UTC) - timedelta(hours=1)).isoformat(),
+        "last_successful_batch_id": 2,
+    })
+    monkeypatch.setattr(lifecycle_view, "kafka_offset_counts", lambda *args, **kwargs: (3, 2))
+    app = AppTest.from_string(
+        "from dashboard_pages.lifecycle_view import render_lifecycle_page\n"
+        "render_lifecycle_page()"
+    ).run()
+
+    assert not app.exception
+    assert any(item.label == "Offsets passed retention" and item.value == "2" for item in app.metric)
+    assert any("quiet stream" in item.value for item in app.warning)
+    assert any("behind Kafka retention" in item.value for item in app.warning)

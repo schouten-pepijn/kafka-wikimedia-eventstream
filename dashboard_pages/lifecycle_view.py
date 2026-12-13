@@ -1,11 +1,12 @@
 """Show captured edits around a selected lifecycle action."""
 
 import logging
+from datetime import UTC, datetime
 
 import pandas as pd
 import streamlit as st
 
-from config import MODE
+from config import LIFECYCLE_TOPIC, MODE
 from dashboard_data import (
     read_gold,
     read_lifecycle_progress,
@@ -13,8 +14,69 @@ from dashboard_data import (
     read_lifecycle_snapshot,
 )
 from dashboard_pages.lifecycle_timeline import select_page_timeline
+from dashboard_pages.lifecycle_health import TimeSignal, calculate_lifecycle_health
+from dashboard_pages.pipeline_health import kafka_offset_counts
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _time_label(signal: TimeSignal) -> str:
+    """Format the age of an observed timestamp without guessing missing values."""
+    if signal.state != "available" or signal.age_seconds is None:
+        return signal.state.capitalize()
+    seconds = int(signal.age_seconds)
+    if seconds < 60:
+        return f"{seconds}s ago"
+    if seconds < 3600:
+        return f"{seconds // 60}m ago"
+    return f"{seconds // 3600}h ago"
+
+
+def render_lifecycle_health(
+    events: pd.DataFrame,
+    progress: dict[str, object] | None,
+) -> None:
+    """Display independent lifecycle freshness and Kafka offset indicators."""
+    newest = None if events.empty else events["event_time"].max()
+    offsets = (
+        kafka_offset_counts(progress, LIFECYCLE_TOPIC, require_saved_offsets=True)
+        if progress is not None
+        else None
+    )
+    health = calculate_lifecycle_health(
+        progress, newest, offsets, topic=LIFECYCLE_TOPIC, now=datetime.now(UTC)
+    )
+
+    st.subheader("Lifecycle capture health")
+    columns = st.columns(4)
+    columns[0].metric("Last nonempty batch", _time_label(health.batch))
+    columns[1].metric("Newest lifecycle event", _time_label(health.newest_event))
+    columns[2].metric(
+        "Approx. Kafka backlog",
+        f"{health.estimated_backlog:,}" if health.estimated_backlog is not None else health.offset_state.capitalize(),
+    )
+    columns[3].metric(
+        "Offsets passed retention",
+        f"{health.offsets_passed_retention:,}" if health.offsets_passed_retention is not None else health.offset_state.capitalize(),
+    )
+    for label, signal in (("Last nonempty batch", health.batch), ("Newest lifecycle event", health.newest_event)):
+        if signal.timestamp is not None:
+            st.caption(f"{label}: {signal.timestamp:%Y-%m-%d %H:%M:%S UTC}.")
+    if health.batch.stale or health.newest_event.stale:
+        st.warning(
+            "A timestamp is over 15 minutes old. A quiet stream or processing "
+            "delay can cause this; it does not prove that the processor stopped."
+        )
+    if health.offsets_passed_retention is not None and health.offsets_passed_retention > 0:
+        st.warning(
+            "The saved lifecycle offset is behind Kafka retention. "
+            "Some offsets are no longer available for processing."
+        )
+    st.caption(
+        "The batch time updates only for nonempty batches. Kafka counts are "
+        "estimates, not consumer-group lag. Source interruptions and retention "
+        "can leave capture gaps; recent timestamps cannot prove complete history."
+    )
 
 
 def render_lifecycle_page() -> None:
@@ -54,6 +116,9 @@ def render_lifecycle_page() -> None:
         LOGGER.exception("Could not load lifecycle or Gold data")
         st.error("Could not load lifecycle data. Check the application logs.")
         return
+
+    if source == "Kafka Silver":
+        render_lifecycle_health(events, progress)
 
     if events.empty:
         if source == "Kafka Silver":
