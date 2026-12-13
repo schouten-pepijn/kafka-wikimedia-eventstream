@@ -67,11 +67,13 @@ The dashboard's **Page scope** choices are **Articles** (namespace 0), **Talk pa
 
 The **Event time range** filter offers the last hour, 6 hours, 24 hours, 7 days, or **All available dates**. The all-dates view includes the events currently retained in Gold, not a guarantee of complete history. The dashboard reports the observed Gold time span and warns that it may contain capture gaps. Chart times use UTC; zero-valued minutes mean no captured changes and can also reflect a source or pipeline gap. The displayed Kafka backlog is an estimate from retained Kafka offsets and Spark's saved next offsets, not consumer-group lag.
 
+The **Lifecycle** page displays captured actions alongside edit activity for an article. Filter actions and UTC dates, or search the original title and move destination. In live mode it reads lifecycle Kafka Silver; demo mode also offers a bounded Action API sample. The lifecycle health indicators use the complete lifecycle Silver snapshot and progress, independently of the selected filters.
+
 For a demo, run `task seed:demo:first` and then `task spark:demo:once`. Other useful shortcuts include `task seed:demo:second`, `task spark:demo:once`, `task spark:demo:replay:recovery-check`, `task topic:offsets:live`, `task progress:live`, and `task test`.
 
 ## Run the tests
 
-`task test` runs the producer tests. The Spark transformation and replay tests use local Spark and temporary Delta tables; run them from a terminal in the Dev Container, which has Java, Spark, Delta, and pytest installed:
+`task test` invokes pytest for the configured test suite using the producer dependency group and the environment's installed packages. Spark tests can skip when Spark or Java is unavailable. The Spark transformation and replay tests use local Spark and temporary Delta tables; run them from a terminal in the Dev Container, which has Java, Spark, Delta, and pytest installed:
 
 ```bash
 python -m pytest -v tests/test_process.py
@@ -79,7 +81,7 @@ python -m pytest -v tests/test_process.py
 
 These tests use synthetic records and do not connect to Kafka or Wikimedia. They cover event parsing and deduplication, Gold counts for an affected minute, and repeatable replay output. The first Spark run may take longer while the local JVM starts.
 
-The full pytest suite has been reported green in the Dev Container: 31 tests across producer and Spark processing.
+An earlier producer and Spark test run reported 31 passing tests. Later focused checks cover additional dashboard, lifecycle, and recovery behavior; see the project outline for recorded evidence.
 
 ## Set up the Python development environment
 
