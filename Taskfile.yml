@@ -182,50 +182,50 @@ tasks:
     env:
       LAB_MODE: demo
     cmds:
-      - docker compose exec -e LAB_MODE=demo dev python process.py --once
+      - docker compose exec -e LAB_MODE=demo dev /opt/venv/bin/python process.py --once
 
   spark:demo:
     desc: Run continuous demo Spark processing in the Dev Container
     env:
       LAB_MODE: demo
     cmds:
-      - docker compose exec -e LAB_MODE=demo dev python process.py
+      - docker compose exec -e LAB_MODE=demo dev /opt/venv/bin/python process.py
 
   spark:demo:fail-after-bronze:
     desc: Intentionally fail a demo batch after its Bronze commit
     cmds:
-      - docker compose exec -e LAB_MODE=demo -e FAIL_AFTER_BRONZE=1 dev python process.py --once
+      - docker compose exec -e LAB_MODE=demo -e FAIL_AFTER_BRONZE=1 dev /opt/venv/bin/python process.py --once
 
   spark:demo:replay:baseline:
     desc: Rebuild demo Silver and Gold under replay/baseline in the Dev Container
     env:
       LAB_MODE: demo
     cmds:
-      - docker compose exec -e LAB_MODE=demo dev python process.py --replay baseline
+      - docker compose exec -e LAB_MODE=demo dev /opt/venv/bin/python process.py --replay baseline
 
   spark:demo:replay:recovery-check:
     desc: Rebuild demo Silver and Gold under replay/recovery_check in the Dev Container
     env:
       LAB_MODE: demo
     cmds:
-      - docker compose exec -e LAB_MODE=demo dev python process.py --replay recovery_check
+      - docker compose exec -e LAB_MODE=demo dev /opt/venv/bin/python process.py --replay recovery_check
 
   spark:lifecycle:live:
     desc: Run continuous live lifecycle processing in the Dev Container
     cmds:
-      - docker compose exec -e LAB_MODE=live dev python lifecycle_process.py
+      - docker compose exec -e LAB_MODE=live dev /opt/venv/bin/python lifecycle_process.py
 
   spark:lifecycle:demo:once:
     desc: Process available demo lifecycle records and exit
     cmds:
-      - docker compose exec -e LAB_MODE=demo dev python lifecycle_process.py --once
+      - docker compose exec -e LAB_MODE=demo dev /opt/venv/bin/python lifecycle_process.py --once
 
   spark:live:
     desc: Run continuous live Spark processing in the Dev Container
     env:
       LAB_MODE: live
     cmds:
-      - docker compose exec -e LAB_MODE=live dev python process.py
+      - docker compose exec -e LAB_MODE=live dev /opt/venv/bin/python process.py
 
   dashboard:demo:
     desc: Build and start the dashboard in demo mode
