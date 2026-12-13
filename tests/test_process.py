@@ -219,9 +219,11 @@ def test_aggregate_gold_recounts_the_full_affected_minute(
 
 def test_batch_recovers_after_bronze_commit(spark, process_module, tmp_path, monkeypatch):
     """Retry a failed batch and compare the resulting Gold with Bronze replay."""
+    import batch_progress
+
     monkeypatch.setattr(process_module, "ROOT", tmp_path)
     monkeypatch.setattr(process_module, "TOPIC", "wikipedia.recentchange.demo")
-    monkeypatch.setattr(process_module, "sample_kafka_offsets", lambda _: {})
+    monkeypatch.setattr(batch_progress, "sample_kafka_offsets", lambda offsets, topic: {})
     monkeypatch.delenv("BRONZE_TXN_APP_ID", raising=False)
     event = {
         "meta": {"id": "recovery-event", "dt": "2026-12-09T13:00:00Z"},
@@ -556,9 +558,10 @@ def test_normalize_preserves_namespaces_and_deduplicates(
 
 def test_summarize_activity_counts_changes_and_preserves_unknown_namespace(
     spark,
-    process_module,
 ) -> None:
     """Count page activity while keeping wikis and unknown namespaces separate."""
+    from edit_transforms import summarize_activity
+
     earlier = datetime(2026, 12, 9, 13, 0, 0)
     later = datetime(2026, 12, 9, 13, 1, 0)
 
@@ -575,7 +578,7 @@ def test_summarize_activity_counts_changes_and_preserves_unknown_namespace(
         ),
     )
 
-    rows = process_module.summarize_activity(events).collect()
+    rows = summarize_activity(events).collect()
 
     assert len(rows) == 3
 

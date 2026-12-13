@@ -1,17 +1,18 @@
 """Check dashboard filtering and saved pipeline history handling."""
 
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pandas as pd
 import pytest
 from confluent_kafka import KafkaException
-from types import SimpleNamespace
-from unittest.mock import Mock
 from deltalake import write_deltalake
 
 import dashboard_data
+from dashboard_pages import kafka_health
 from dashboard_pages.activity import ActivitySelection, filter_gold
+from dashboard_pages.batch_history import batch_history_frames
 from dashboard_pages.page_explorer import filter_silver
-from dashboard_pages.pipeline_health import batch_history_frames
-from dashboard_pages import pipeline_health
 
 
 def test_gold_and_silver_use_same_minute_boundary(monkeypatch):
@@ -104,10 +105,10 @@ def test_kafka_offset_counts_supports_lifecycle_and_retention(monkeypatch):
         topics={topic: SimpleNamespace(error=None, partitions={0: None, 1: None})}
     )
     consumer.get_watermark_offsets.side_effect = [(10, 20), (0, 7)]
-    monkeypatch.setattr(pipeline_health, "Consumer", lambda *_: consumer)
+    monkeypatch.setattr(kafka_health, "Consumer", lambda *_: consumer)
     progress = {"topic": topic, "next_offsets": {topic: {"0": 8, "1": 5}}}
 
-    assert pipeline_health.kafka_offset_counts(
+    assert kafka_health.kafka_offset_counts(
         progress, topic, require_saved_offsets=True
     ) == (12, 2)
     consumer.list_topics.assert_called_once_with(topic, timeout=5)
@@ -116,15 +117,15 @@ def test_kafka_offset_counts_supports_lifecycle_and_retention(monkeypatch):
 
 def test_kafka_offset_counts_preserves_edit_missing_partition_behavior(monkeypatch):
     """The existing edit dashboard assumes a missing offset starts at low."""
-    topic = pipeline_health.TOPIC
+    topic = kafka_health.TOPIC
     consumer = Mock()
     consumer.list_topics.return_value = SimpleNamespace(
         topics={topic: SimpleNamespace(error=None, partitions={0: None})}
     )
     consumer.get_watermark_offsets.return_value = (10, 20)
-    monkeypatch.setattr(pipeline_health, "Consumer", lambda *_: consumer)
+    monkeypatch.setattr(kafka_health, "Consumer", lambda *_: consumer)
 
-    assert pipeline_health.kafka_offset_counts({"next_offsets": {topic: {}}}) == (10, 0)
+    assert kafka_health.kafka_offset_counts({"next_offsets": {topic: {}}}) == (10, 0)
     consumer.close.assert_called_once()
 
 
@@ -137,16 +138,16 @@ def test_kafka_offset_counts_strict_rejects_missing_partition_and_topic(monkeypa
     )
     consumer.get_watermark_offsets.return_value = (10, 20)
     factory = Mock(return_value=consumer)
-    monkeypatch.setattr(pipeline_health, "Consumer", factory)
+    monkeypatch.setattr(kafka_health, "Consumer", factory)
 
-    assert pipeline_health.kafka_offset_counts(
+    assert kafka_health.kafka_offset_counts(
         {"topic": topic, "next_offsets": {topic: {}}},
         topic,
         require_saved_offsets=True,
     ) is None
     consumer.close.assert_called_once()
     factory.reset_mock()
-    assert pipeline_health.kafka_offset_counts(
+    assert kafka_health.kafka_offset_counts(
         {"topic": "other", "next_offsets": {topic: {"0": 10}}},
         topic,
         require_saved_offsets=True,
@@ -165,9 +166,9 @@ def test_lifecycle_offsets_unavailable_for_incomplete_metadata(monkeypatch, meta
         "no_partitions": SimpleNamespace(error=None, partitions={}),
     }[metadata]
     consumer.list_topics.return_value = SimpleNamespace(topics={topic: topic_metadata})
-    monkeypatch.setattr(pipeline_health, "Consumer", lambda *_: consumer)
+    monkeypatch.setattr(kafka_health, "Consumer", lambda *_: consumer)
 
-    result = pipeline_health.kafka_offset_counts(
+    result = kafka_health.kafka_offset_counts(
         {"topic": topic, "next_offsets": {topic: {"0": 1}}},
         topic,
         require_saved_offsets=True,
@@ -182,9 +183,9 @@ def test_lifecycle_offsets_unavailable_when_kafka_fails(monkeypatch):
     topic = "wikipedia.lifecycle.demo"
     consumer = Mock()
     consumer.list_topics.side_effect = KafkaException("broker unavailable")
-    monkeypatch.setattr(pipeline_health, "Consumer", lambda *_: consumer)
+    monkeypatch.setattr(kafka_health, "Consumer", lambda *_: consumer)
 
-    assert pipeline_health.kafka_offset_counts(
+    assert kafka_health.kafka_offset_counts(
         {"topic": topic, "next_offsets": {topic: {"0": 1}}},
         topic,
         require_saved_offsets=True,
