@@ -7,5 +7,7 @@ notes/
 # Python bytecode and tool caches can be created again inside the environment.
 __pycache__/
 .pytest_cache/
+.pytest-*/
 .ruff_cache/
+.uv-cache/
 *.py[cod]
